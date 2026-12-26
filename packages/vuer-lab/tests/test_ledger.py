@@ -12,6 +12,7 @@ import time
 import unittest
 import warnings
 from importlib.util import find_spec
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -274,7 +275,9 @@ class Runs(Tasks):
     def test_every_episode_is_one_dash_run_and_a_failure_there_keeps_the_score(self):
         saved, broken = [], []
 
-        def dash(project, task):
+        def dash(project, task, planned):
+            self.assertEqual(planned, 2)
+
             def save(evaluation, result, ledger):
                 if broken:
                     raise ConnectionError("no network")
@@ -305,7 +308,7 @@ class Runs(Tasks):
         os.chdir(self.root)
         asked = []
 
-        def dash(project, task):
+        def dash(project, task, planned=None):
             if project.count("/") != 1:
                 raise ValueError("not a project")
             asked.append(project)
@@ -343,6 +346,52 @@ class Runs(Tasks):
             self.assertIn("1 of 1 fair starts passed", text)
         with patch("vuer_lab.cli.find_spec", return_value=None):
             self.assertIn("install vuer-lab[eval]", self.cli(*words))
+
+    def test_a_dash_run_says_which_evaluation_it_belongs_to(self):
+        made = []
+
+        class Experiment:
+            """The calls of the Dash client that an episode makes."""
+
+            def __init__(self, prefix, **options):
+                self.prefix, self.options, self.set = prefix, options, {}
+                self.id = str(len(made))
+                self.run = self
+                made.append(self)
+
+            def __enter__(self):
+                return SimpleNamespace(
+                    params=SimpleNamespace(
+                        set=lambda **values: self.set.update(values)
+                    ),
+                    files=lambda: SimpleNamespace(save_text=lambda *_, **__: None),
+                    metrics=lambda _: SimpleNamespace(log=lambda **__: None),
+                )
+
+            def __exit__(self, *_):
+                return False
+
+        words = ("evaluate", "oracle", "--episodes", 2, "--dash", "team/arm")
+        with patch.dict(
+            sys.modules, {"dreamlake": SimpleNamespace(Experiment=Experiment)}
+        ):
+            text = self.cli(*words, "--out", self.root / "a")
+        self.assertNotIn("not in Dash", text)
+        report = json.loads((self.root / "a/aggregate.json").read_text())
+        self.assertEqual(
+            [run.set for run in made],
+            [
+                {
+                    "task": "cube-raise",
+                    "seed": seed,
+                    "verdict": "passed",
+                    "reason": "",
+                    "evaluation.id": report["evaluationId"],
+                    "evaluation.planned": 2,
+                }
+                for seed in range(2)
+            ],
+        )
 
     def test_a_dash_run_knows_its_origin_and_nothing_else(self):
         self.assertEqual(origin(), {})

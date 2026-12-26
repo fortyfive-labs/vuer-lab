@@ -172,7 +172,7 @@ def run_evaluation(
     context = {**(context or {}), "task": name, **_describe(env, policy)}
     if dash and out is None:
         raise ValueError("--dash needs --out: the ledger keeps the address of each run")
-    save_curves = dash_episodes(dash, name) if dash else None
+    save_curves = dash_episodes(dash, name, len(seeds)) if dash else None
     record = None if out is None else _Record(out, name, seeds, context)
     results, stopped = [], None
     try:

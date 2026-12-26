@@ -491,7 +491,9 @@ vuer-lab --bundle . --task cube-lift evaluate oracle --out runs/2 --dash my-team
 ```
 
 Every episode becomes one Dash run, and the ledger keeps its address. Evaluations then shows
-**Open in Dash** for that start. If Dash cannot be reached, the score still counts and the
+**Open in Dash** for that start. The parameters of each run hold the task, the seed, the verdict and
+the reason. `evaluation.id` is the same for all runs of one evaluation, and `evaluation.planned` is
+how many there should be. If Dash cannot be reached, the score still counts and the
 command says which part is missing.
 
 **In a GitHub job on a DreamLake machine** nothing has to be uploaded. The machine finds the
