@@ -13,6 +13,7 @@ from .agents import policy_for, solutions
 from .config import DEFAULT_EPISODE_STEPS, check_seeds
 from .policy import action_to_env, observation_groups, policy_observation
 from .policy_process import PolicyError, PolicyProcess
+from .remote_policy import RemotePolicy
 from .training import load_policy, open_env
 
 # The Env API has no success field. A task reports its verdict as a boolean under
@@ -41,7 +42,7 @@ def _verdict(env, info) -> bool | None:
     return verified if isinstance(verified, bool) else episode_success(info)
 
 
-def _decide_apart(env, policy: PolicyProcess, observation):
+def _decide_apart(env, policy: PolicyProcess | RemotePolicy, observation):
     """Show the policy only what it may see, and check what it answers."""
     space = env.action_space
     action = policy(policy_observation(env.observation_space, observation))
@@ -54,10 +55,10 @@ def _decide_apart(env, policy: PolicyProcess, observation):
 def run_seed(env, act: Callable, seed: int, max_steps: int) -> dict:
     """Run one episode until it terminates, truncates, or uses ``max_steps``.
 
-    A policy file, an agent or a ``PolicyProcess`` starts anew after the reset. If it
-    fails, the episode counts as failed and has an ``error``.
+    A policy file, an agent, a ``PolicyProcess`` or a ``RemotePolicy`` starts anew after
+    the reset. If it fails, the episode counts as failed and has an ``error``.
     """
-    apart = isinstance(act, (str, Path, PolicyProcess))
+    apart = isinstance(act, (str, Path, PolicyProcess, RemotePolicy))
     observation, _ = env.reset(seed=seed)
     if apart:
         act = policy_for(env, act)

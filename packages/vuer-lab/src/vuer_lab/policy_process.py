@@ -51,7 +51,8 @@ class PolicyProcess:
     is root. All programs of that user are ended with the policy, so give policies
     that run at the same time different ones.
 
-    Each ``with`` starts a new process, so one object can serve many episodes.
+    Each ``with`` starts a new process, so one object can serve many episodes. What is
+    in ``offers`` reaches only a ``Policy`` that has an argument of that name.
     """
 
     def __init__(self, file, *, inputs=None, load_s=60.0, answer_s=20.0, user=10001):
@@ -69,6 +70,7 @@ class PolicyProcess:
             raise ValueError("user must be a numeric user ID other than root's")
         self.file = Path(file)
         self.inputs = inputs
+        self.offers = {}
         self.load_s, self.answer_s, self.user = load_s, answer_s, user
         self._folder = self._process = self._socket = self._output = None
 
@@ -113,7 +115,7 @@ class PolicyProcess:
         folder, home = self._folder, self._folder / "home"
         home.mkdir()
         _copy(self.file, folder / "policy.py")
-        self._given = {"inputs": {}, "files": {}, "models": {}}
+        self._given = {"inputs": {}, "files": {}, "models": {}, "offers": self.offers}
         for key, value in self.inputs.items():
             kind = "models" if _is_mujoco_model(value) else "files"
             if kind == "files" and not isinstance(value, Path):
@@ -211,6 +213,11 @@ class PolicyProcess:
         said = self._output.read().decode(errors="replace").strip()
         how = f"signal {-code}" if code < 0 else f"exit code {code}"
         return f"The policy's process ended with {how}" + (f"\n{said}" if said else "")
+
+    def kill(self):
+        """End the policy's process while another thread waits for its answer."""
+        if (process := self._process) is not None:
+            process.kill()
 
     def close(self):
         """End the policy, and everything its user still runs when the scorer is root."""
@@ -344,6 +351,30 @@ def _limit(kind, most):
     resource.setrlimit(kind, (most, most))
 
 
+def _fit(policy, given, offers):
+    """Add what the policy asks for by name, and say which input is missing."""
+    import inspect
+
+    try:
+        named = inspect.signature(policy).parameters
+    except (TypeError, ValueError):
+        return given
+    given = {key: offers[key] for key in offers if key in named} | given
+    by_name = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    missing = [
+        key
+        for key, item in named.items()
+        if item.kind in by_name and item.default is item.empty and key not in given
+    ]
+    if missing:
+        raise TypeError(
+            f"Policy is missing {len(missing)} required input{'s'[: len(missing) - 1]}: "
+            f"{', '.join(missing)}. Add --input {missing[0]}=FILE to the command that "
+            "runs the policy"
+        )
+    return given
+
+
 def _serve(link):
     import numpy  # noqa: F401  fails here if this user cannot open the packages
 
@@ -368,7 +399,7 @@ def _serve(link):
 
             for key, path in start["models"].items():
                 given[key] = MjModel.from_binary_path(path)
-        policy = Policy(**given)
+        policy = Policy(**_fit(Policy, given, start["offers"]))
         link.sendall(_frame({"ready": True}))
         while True:
             link.sendall(_frame({"action": policy(receive()["observation"])}))

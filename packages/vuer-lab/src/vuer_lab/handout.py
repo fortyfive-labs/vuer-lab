@@ -45,7 +45,14 @@ def hidden(path: Path) -> bool:
     return any(HIDDEN.fullmatch(part) for part in path.parts)
 
 
-def linked_files(folder: Path) -> list[Path]:
+def check_instruction(folder: Path):
+    """Fail if ``instruction.md`` is, or links, a file that tells how the task is judged."""
+    if (folder / "instruction.md").resolve() != folder.resolve() / "instruction.md":
+        raise ValueError("instruction.md is a link to another file")
+    linked_files(folder, needed=False)
+
+
+def linked_files(folder: Path, *, needed=True) -> list[Path]:
     """The files in the task's folder that ``instruction.md`` links, relative to it."""
     text = (folder / "instruction.md").read_text(encoding="utf-8")
     text = re.sub(r"(```|~~~).*?\1|`[^`\n]*`", "", text, flags=re.DOTALL)  # not code
@@ -67,7 +74,7 @@ def linked_files(folder: Path) -> list[Path]:
             raise ValueError(
                 f"instruction.md links {link}, which the agent must not see"
             )
-        if not source.is_file():
+        if needed and not source.is_file():
             raise FileNotFoundError(f"instruction.md links {link}, which is not a file")
         found.append(inside)
     return found

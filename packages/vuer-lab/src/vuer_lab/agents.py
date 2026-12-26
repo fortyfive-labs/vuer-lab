@@ -11,6 +11,7 @@ from vuer_env.spaces import Dict, JointSpace, TwistSpace
 from vuer_env.wrappers import DeltaJointAction, DeltaPoseAction, Wrapper
 
 from .policy_process import PolicyProcess
+from .remote_policy import RemotePolicy
 
 NOP = Path(__file__).with_name("nop.py")
 
@@ -25,8 +26,12 @@ def policy_for(env, policy) -> PolicyProcess:
 
     Pass a ``PolicyProcess`` to set its inputs or time limits. What it does not name,
     the environment gives, see ``RobotIO.policy_inputs``. Reset ``env`` first: ``nop``
-    keeps the robot where the reset put it.
+    keeps the robot where the reset put it. A policy whose ``Policy`` has an argument
+    ``instruction`` gets the text of the task. A ``RemotePolicy`` gets no other input.
     """
+    if isinstance(policy, RemotePolicy):
+        policy.prepare(env)
+        return policy
     if not isinstance(policy, PolicyProcess):
         policy = PolicyProcess(policy)
     policy, name = copy(policy), str(policy.file)
@@ -35,11 +40,22 @@ def policy_for(env, policy) -> PolicyProcess:
         return policy
     if is_agent(name):
         policy.file = solution(env, name.partition(":")[2] or None)
+    if text := instruction(env):
+        policy.offers = {"instruction": text}
     env = getattr(env, "unwrapped", env)
     give = getattr(getattr(env, "cfg", None), "policy_inputs", None)
     if give is not None:
         policy.inputs = {**give(env), **policy.inputs}
     return policy
+
+
+def instruction(env) -> str:
+    """The text of ``instruction.md``, or nothing for a task that is not written as text."""
+    env = getattr(env, "unwrapped", env)
+    folder = getattr(getattr(env, "task_provider", None), "folder", None)
+    if folder is None:
+        return ""
+    return (folder / "instruction.md").read_text(encoding="utf-8").strip()
 
 
 def solutions(env) -> dict[str, Path]:
