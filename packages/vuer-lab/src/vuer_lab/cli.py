@@ -388,7 +388,8 @@ def main(argv=None):
     evaluate.add_argument(
         "--dash",
         metavar="NAMESPACE/PROJECT",
-        help="also save every episode as a Dash run, and its address in the ledger "
+        help="also save every episode with its verdict as a Dash run, and its address "
+        "in the ledger "
         "(default: $DREAMLAKE_DASH)",
     )
     evaluate.add_argument(

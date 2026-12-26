@@ -156,10 +156,11 @@ def start_run(run, config, algorithm):
     run.logs.info("Vuer Lab training started")
 
 
-def dash_episodes(project, task):
+def dash_episodes(project, task, planned=None):
     """Return a function that saves one episode as one Dash run and returns its address.
 
-    ``project`` is ``NAMESPACE/PROJECT``. Evaluations shows "Open in Dash" for a test
+    ``project`` is ``NAMESPACE/PROJECT``. ``planned`` is how many episodes the evaluation
+    has, so that a reader of the runs sees when some are missing. Evaluations shows "Open in Dash" for a test
     with exactly one such address.
     """
     parts = project.split("/")
@@ -187,6 +188,8 @@ def dash_episodes(project, task):
                     seed=result["seed"],
                     verdict=result["verdict"],
                     reason=result["reason"] or "",
+                    **{"evaluation.id": evaluation},
+                    **({"evaluation.planned": planned} if planned else {}),
                     **origin(),
                 )
                 charts = [
