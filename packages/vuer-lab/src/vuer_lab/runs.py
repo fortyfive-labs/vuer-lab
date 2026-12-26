@@ -15,6 +15,7 @@ from .config import check_seeds
 from .dash import dash_episodes
 from .episodes import run_seed
 from .policy_process import PolicyProcess
+from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
 
 LEDGER, REWARD_FILE = "ledger", "reward.txt"
@@ -27,8 +28,13 @@ def _digest(path):
 def _describe(env, policy):
     """What exactly was tested, for the record. Fails if there is no such policy."""
     host = getattr(env, "unwrapped", env)
-    name, about = str(policy.file), {"step_s": host.cfg.scene.step_dt}
-    if is_agent(name):
+    about, file = {"step_s": host.cfg.scene.step_dt}, None
+    name = str(getattr(policy, "file", ""))
+    if isinstance(policy, RemotePolicy):
+        policy.prepare(env)
+        policy.connect()
+        about["policy"] = policy.name
+    elif is_agent(name):
         about["agent"] = name
         file = None if name == "nop" else solution(env, name.partition(":")[2] or None)
     else:
@@ -154,7 +160,7 @@ def run_evaluation(
     name: str | None = None,
     say=lambda result: None,
 ) -> list[dict]:
-    """Run a policy file or an agent from each start, and judge every episode.
+    """Run a policy file, an agent or a ``RemotePolicy`` from each start, and judge it.
 
     ``out`` is a new folder for the ledger and ``reward.txt``, the share of fair starts
     that passed. DreamLake can show that folder as it is. ``dash`` is
@@ -167,7 +173,8 @@ def run_evaluation(
     seeds = check_seeds("seeds", seeds)
     if not seeds:
         raise ValueError("Specify at least one start")
-    policy = policy if isinstance(policy, PolicyProcess) else PolicyProcess(policy)
+    if not isinstance(policy, (PolicyProcess, RemotePolicy)):
+        policy = PolicyProcess(policy)
     name = name or host.task_id
     context = {**(context or {}), "task": name, **_describe(env, policy)}
     if dash and out is None:
@@ -206,6 +213,7 @@ def run_evaluation(
     finally:
         if host.scoring:
             host.scoring.trial = None
+        policy.close()
         if record:
             record.close([result["verdict"] for result in results], stopped)
     return results

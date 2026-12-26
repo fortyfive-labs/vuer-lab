@@ -10,7 +10,13 @@ from contextlib import contextmanager
 from importlib.util import find_spec
 from pathlib import Path
 
-from .config import DEFAULT_EPISODE_STEPS, configured, launch_config, sweep
+from .config import (
+    DEFAULT_EPISODE_STEPS,
+    configured,
+    is_remote,
+    launch_config,
+    sweep,
+)
 
 
 def seed_list(text):
@@ -50,6 +56,11 @@ def _input(text):
     if not separator or not name or not file:
         raise argparse.ArgumentTypeError("expected NAME=FILE, such as model=scene.mjb")
     return name, Path(file)
+
+
+def _policy(text):
+    """A policy file or an agent as a path, and an address as text."""
+    return text if is_remote(text) else Path(text)
 
 
 def _runs_apart(policy):
@@ -181,11 +192,20 @@ def evaluate_task(args):
     """Run ``evaluate``: one policy, judged and stored."""
     from .bundles import task_env, task_name
     from .policy_process import PolicyProcess
+    from .remote_policy import RemotePolicy
     from .runs import run_evaluation
 
     seeds = _starts(args, 20)
-    if not _runs_apart(args.policy):
-        raise ValueError("evaluate takes a .py policy file, nop, oracle or oracle:NAME")
+    if isinstance(args.policy, str):
+        if args.input:
+            raise ValueError("Give --input to vuer-lab act, where the policy runs")
+        policy = RemotePolicy(args.policy)
+    elif _runs_apart(args.policy):
+        policy = PolicyProcess(args.policy, inputs=dict(args.input))
+    else:
+        raise ValueError(
+            "evaluate takes a .py policy file, a wss:// address, nop, oracle or oracle:NAME"
+        )
     context = read_object(args.versions) if args.versions else {}
     title = None
     with _open(args, args.scoring) as env:
@@ -198,7 +218,7 @@ def evaluate_task(args):
         with _sigterm_ends_the_run():
             results = run_evaluation(
                 env,
-                PolicyProcess(args.policy, inputs=dict(args.input)),
+                policy,
                 seeds,
                 out=out,
                 dash=dash,
@@ -210,6 +230,14 @@ def evaluate_task(args):
     _print_total(results)
     if out != args.out:
         print(f"Results: {out}")
+
+
+def serve_a_policy(args):
+    """Run ``act``: let an evaluation on another machine use a policy file."""
+    from .remote_policy import run_act
+
+    with _sigterm_ends_the_run():
+        run_act(args)
 
 
 def verify_again(args):
@@ -377,7 +405,10 @@ def main(argv=None):
         help="score a policy on a task and keep the ledger",
     )
     evaluate.add_argument(
-        "policy", type=Path, help="a .py policy file, nop, oracle or oracle:NAME"
+        "policy",
+        type=_policy,
+        help="a .py policy file, nop, oracle or oracle:NAME, or the wss:// address of "
+        "vuer-lab act on another machine, with its token in $VUER_ENV_TOKEN",
     )
     evaluate.add_argument(
         "--out",
@@ -395,6 +426,26 @@ def main(argv=None):
     evaluate.add_argument(
         "--versions", type=Path, help="a JSON object to store with every episode"
     )
+    act = commands.add_parser(
+        "act",
+        help="serve a policy to an evaluation on another machine",
+        description="Serve a policy to vuer-lab evaluate, one evaluation at a time. The "
+        "simulation, the ledger and the verdict stay there. Both sides read the token from "
+        "$VUER_ENV_TOKEN.",
+    )
+    act.add_argument("policy", type=Path, help="a .py policy file")
+    act.add_argument(
+        "--input",
+        type=_input,
+        action="append",
+        default=[],
+        metavar="NAME=FILE",
+        help="a file that the policy is built from",
+    )
+    act.add_argument("--host", default="127.0.0.1")
+    act.add_argument("--port", type=int, default=8768)
+    act.add_argument("--cert", help="TLS certificate chain, needed outside loopback")
+    act.add_argument("--key", help="TLS private key")
     verify = commands.add_parser(
         "verify", help="judge a finished run again, without the simulation"
     )
@@ -447,6 +498,7 @@ def main(argv=None):
         if args.task and not args.bundle:
             raise ValueError("--task requires --bundle")
         own = {
+            "act": serve_a_policy,
             "evaluate": evaluate_task,
             "verify": verify_again,
             "upload": upload_run,
