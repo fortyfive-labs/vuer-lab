@@ -145,7 +145,9 @@ def _places(args, task):
 
         try:
             if out is None:
-                raise ValueError("add --out FOLDER, which keeps the address of each run")
+                raise ValueError(
+                    "add --out FOLDER, which keeps the address of each run"
+                )
             dash_episodes(asked, task)
             dash = asked
         except ValueError as error:
@@ -370,6 +372,12 @@ def main(argv=None):
         parents=[episodes],
         help="check that doing nothing fails a task, and run its solutions",
     )
+    contract = commands.add_parser(
+        "verify-policy",
+        help="compare the policy requirements with the provider contract without running code",
+    )
+    contract.add_argument("manifest", type=Path)
+    contract.add_argument("provider", type=Path)
     check.add_argument("--output", type=Path, help="also write the JSON report here")
     evaluate = commands.add_parser(
         "evaluate",
@@ -440,9 +448,64 @@ def main(argv=None):
     serve.add_argument("--max-clients", type=int, default=1)
     serve.add_argument("--cert", help="TLS certificate chain")
     serve.add_argument("--key", help="TLS private key")
+    roll = commands.add_parser(
+        "unroll", help="run a bundle task and record its trajectory"
+    )
+    roll.add_argument(
+        "policy",
+        help="policy path, oracle or nop",
+    )
+    roll.add_argument("--robot", default="arm", help="robot name for measured channels")
+    roll.add_argument("--seed", type=int, default=0)
+    roll.add_argument(
+        "--target",
+        "--dump",
+        metavar="SOURCE/PATH",
+        help="upload the episode to a fresh DreamLake Source path",
+    )
+    roll.add_argument("--namespace", help="DreamLake namespace for the Source")
+    roll.add_argument(
+        "--output", type=Path, help="keep a recording in a new local directory"
+    )
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "unroll":
+            from .unroll import unroll
+
+            if not args.bundle or not args.task:
+                raise ValueError("Supply --bundle and --task together")
+            if not args.target and not args.output:
+                raise ValueError("Supply --output or --target")
+            print(
+                json.dumps(
+                    unroll(
+                        args.bundle,
+                        policy=args.policy,
+                        task=args.task,
+                        robot=args.robot,
+                        seed=args.seed,
+                        target=args.target,
+                        namespace=args.namespace,
+                        directory=args.output,
+                    )
+                )
+            )
+            return
+        if args.command == "verify-policy":
+            from .compatibility import check_contract
+
+            if args.task or args.bundle:
+                raise ValueError(
+                    "verify-policy accepts a manifest and provider JSON only"
+                )
+            errors = check_contract(
+                read_object(args.manifest), read_object(args.provider)
+            )
+            if errors:
+                parser.error("\n".join(errors))
+            print("Compatible declared interfaces")
+            return
         target, bundle_ref = None, ""
         if args.task and not args.bundle:
             raise ValueError("--task requires --bundle")

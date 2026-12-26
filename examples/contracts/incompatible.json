@@ -1,0 +1,33 @@
+{
+  "interface": "yam-pick-place-example/1",
+  "robot": {
+    "model": "yam"
+  },
+  "action": {
+    "mode": "absolute_position",
+    "width": 8,
+    "order": [
+      "joint1",
+      "joint2",
+      "joint3",
+      "joint4",
+      "joint5",
+      "joint6",
+      "left_finger",
+      "right_finger"
+    ],
+    "units": [
+      "rad",
+      "rad",
+      "rad",
+      "rad",
+      "rad",
+      "rad",
+      "m",
+      "m"
+    ]
+  },
+  "runner": {
+    "action_hz": 25
+  }
+}
