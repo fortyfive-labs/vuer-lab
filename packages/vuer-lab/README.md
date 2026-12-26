@@ -527,6 +527,36 @@ changes no file. It says which verdicts differ from the run.
 vuer-lab --bundle . --task cube-lift verify runs/1
 ```
 
+**The policy runs on another machine**, for example a GPU server, while the evaluation runs in
+a job that can connect out but that nothing can connect to. Set `VUER_ENV_TOKEN` to the same
+token on both. Serve the policy file on its machine, and give the address to `evaluate`:
+
+```sh
+vuer-lab act policy.py --input model=scene.mjb --host 0.0.0.0 --cert cert.pem --key key.pem
+vuer-lab --bundle . --task cube-lift evaluate wss://HOST:8768 --out runs/1
+```
+
+- **What is sent.** At the start of an episode: `instruction.md`, the action and observation
+  spaces, the time between two steps and the time limit. Then one observation at a time, the
+  part that a policy may see. The simulation, the ledger, the limits and the verdict stay with
+  the evaluation, and the policy does not learn how an episode went.
+- **What the policy is built from.** Its own files, with `--input` on `act`. The environment's
+  inputs, such as its MuJoCo model, are not sent. If one is missing, the reason of the episode
+  names it. A `Path` arrives, so load a model with `MjModel.from_binary_path(str(model))`.
+- **When it fails.** Each episode gets a new policy, as on one machine, with the same 60
+  seconds to load and 20 for each action. A lost connection also counts as a failed episode, and
+  the next one connects again. If that is impossible for 60 seconds, the evaluation stops
+  without a score.
+- **Addresses.** `act` listens on `127.0.0.1:8768`. Anything else needs `--cert` and `--key`,
+  and `wss://`. For a certificate of your own, set `SSL_CERT_FILE` where `evaluate` runs. The
+  ledger keeps the host and port of the address as the policy, and never the token.
+- `act` serves one evaluation at a time, until you stop it.
+- In Python, `RemotePolicy(address)` from `vuer_lab.remote_policy` goes where a `PolicyProcess` does.
+  Call its `close()` when you are done.
+
+**The text of the task.** A policy whose `Policy` has an argument `instruction` gets the text of
+`instruction.md`, here and on one machine.
+
 **Let a coding agent write the policy.** `handout` makes the folder that it may see:
 
 ```sh

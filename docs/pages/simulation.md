@@ -127,6 +127,15 @@ vuer-lab --bundle ./yam-tasks --task cube-lift serve --env yam-workbench --socke
 
 The client gets what a policy may see: the `actor` group of the observations, whether the episode is over, and the rewards of `task.py`. The verdict, the ledger, the other observation groups and the reward that `score.py` writes stay on the server. So a client that acts well does not learn whether it passed. To score a policy, use `vuer-lab evaluate`.
 
+To score a policy that runs on another machine, turn it around: serve the policy, and let the evaluation connect to it. The simulation, the ledger and the verdict stay with the evaluation.
+
+```sh
+vuer-lab act policy.py --host 0.0.0.0 --cert cert.pem --key key.pem
+vuer-lab --bundle ./yam-tasks --task cube-lift evaluate wss://HOST:8768 --out runs/1
+```
+
+Set the same `VUER_ENV_TOKEN` on both machines. The policy gets `instruction.md`, the action and observation spaces and one observation at a time. It brings its own files with `--input NAME=FILE`, because the environment's inputs, such as a MuJoCo model, are not sent. `act` listens on `127.0.0.1:8768` by default and serves one evaluation at a time. A late or invalid answer and a lost connection count as a failed episode.
+
 When Vuer Lab registers the task, a backend selected in the checkout index takes precedence. Otherwise Vuer Lab uses the backend setting above, then the task's `defaultBackend`. Use a name from the task's `backends` map. The client needs only the endpoint and credentials.
 
 Both WebSocket commands listen on `127.0.0.1:8767` by default. To listen on a network interface, pass `--host`, `--cert`, and `--key` and connect with `wss://`. Each authenticated client owns one environment. Set `--max-clients` to control how many simulation instances the host can open concurrently.
