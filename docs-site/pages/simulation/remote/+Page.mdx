@@ -9,4 +9,27 @@ description: "Connect a policy to a served environment."
 
 The server owns the environment and steps the simulator. The policy uses a `ws://` or `wss://` URL with `vuer_env.make` or `vuer_env.aio.make`.
 
+## Serve a task of a bundle
+
+On the simulation machine, set `VUER_ENV_TOKEN` and start the service with `vuer-lab`. A task written as text, a folder with `instruction.md`, `score.py` and `verifier.py`, needs no registration. Name it, and the environment if it is not the task's own:
+
+```sh
+vuer-lab --bundle ./yam-tasks --task cube-lift serve
+vuer-lab --bundle ./yam-tasks --task cube-lift serve --env yam-workbench --socket /run/vuer/lift.sock
+```
+
+The client gets what a policy may see: the `actor` group of the observations, whether the episode is over, and the rewards of `task.py`. The verdict, the ledger, the other observation groups and the reward that `score.py` writes stay on the server. So a client that acts well does not learn whether it passed. To score a policy, use `vuer-lab evaluate`.
+
+The service listens on `ws://127.0.0.1:8767`. To listen on a network interface, pass `--host`, `--cert` and `--key`, and connect with `wss://`.
+
+```python
+from vuer_env import make
+
+with make("ws://127.0.0.1:8767", token=token) as env:
+    observation, _ = env.reset(seed=0)
+    observation, reward, terminated, truncated, info = env.step(action)
+```
+
+## Serve a robot
+
 Use [the server guide](/guide/rigs-serve) to launch a server and the [client examples](/guide/robot-control) to connect. See the [async client reference](/api/aio) for the connection API.

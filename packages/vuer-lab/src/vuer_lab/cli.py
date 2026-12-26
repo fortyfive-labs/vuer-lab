@@ -424,9 +424,13 @@ def main(argv=None):
     commands.add_parser("envs", help="list installed local environments")
     serve = commands.add_parser(
         "serve",
-        help="serve a simulation to a trainer in another container or on another machine",
+        help="serve a simulation to a policy or a trainer in another container or on "
+        "another machine",
+        description="Serve a simulation over WebSocket or shared memory. Of a task "
+        "written as text, a client gets what a policy may see, and nothing of its scorer.",
     )
     serve.add_argument("target", nargs="?", help="registered environment ID")
+    serve.add_argument("--env", help="the bundle's environment, if not the task's own")
     serve.add_argument(
         "--socket",
         help="serve over shared memory on this Unix socket (shm://SOCKET) instead of WebSocket",
@@ -466,7 +470,10 @@ def main(argv=None):
         if args.bundle:
             from .bundles import register_bundle
 
-            target, bundle_ref = register_bundle(args.bundle, args.task)
+            view = {}
+            if args.command == "serve":
+                view = {"env": args.env, "for_clients": True}
+            target, bundle_ref = register_bundle(args.bundle, args.task, **view)
 
         def training_values(path):
             values = read_object(path)
@@ -489,6 +496,8 @@ def main(argv=None):
 
             print(json.dumps(registry.list(), indent=2))
         elif args.command == "serve":
+            if args.env and not args.bundle:
+                raise ValueError("--env needs --bundle")
             if not target and not args.target:
                 raise ValueError("Specify an environment ID or use --bundle")
             if target and args.target and target != args.target:

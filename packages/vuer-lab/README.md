@@ -292,6 +292,17 @@ uses `shm:///run/vuer/cartpole.sock` and may set `num_envs` up to
 vuer-lab --bundle ./cartpole serve --socket /run/vuer/cartpole.sock --max-clients 4
 ```
 
+[A task written as text](#open-an-environment-and-pick-a-task-written-as-text) is served the
+same way. `--env` names the environment if it is not the task's own:
+
+```sh
+vuer-lab --bundle ./yam-tasks --task cube-lift serve
+```
+
+Of such a task the client gets what a policy may see: the `actor` observations, whether the
+episode is over, and the rewards of `task.py`. The verdict, the ledger, the other observation
+groups and the reward that `score.py` writes stay on the server.
+
 ### CI and evaluation
 
 Run the runtime unit tests and a short training smoke run on pull requests.
@@ -444,7 +455,7 @@ class Verifier:
 | Score with files from another folder | Pass `tasks={"cube_lift": load_task(folder, scoring="my-scoring")}`, or `verifier="pinned.py"` for an older task. |
 | Add training rewards or a step limit | Add `task.py` with `build(instruction)` that returns a `Task`. |
 | Run one env in several simulators | Name a file for each in the env's `backends`. |
-| Open it by ID, as in Gym | `register("yam/cube-lift", partial(open_env, root, task="cube_lift"))` from `vuer_env`. |
+| Open it by ID, as in Gym | `register_bundle(root, "cube-lift")` registers it as `cube-lift` for `vuer_env.make`. |
 
 An entry named `cube-lift` has the task ID `cube_lift`.
 

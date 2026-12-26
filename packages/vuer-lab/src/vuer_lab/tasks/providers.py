@@ -7,6 +7,9 @@ from dataclasses import dataclass, field, replace
 from importlib.metadata import entry_points
 from pathlib import Path
 
+from vuer_env.spaces import Dict
+from vuer_env.wrappers import Wrapper
+
 from ..envs import (
     ManagerBasedRLEnv,
     ManagerBasedRLEnvCfg,
@@ -137,6 +140,7 @@ class TaskHost(ManagerBasedRLEnv):
         super().__init__(cfg, lambda _: scene)
         self._registry = registry
         self.last_verified: bool | None = None
+        self.score_reward = True  # add the ledger's reward to the reward of a step
         # A registry and verifier configuration may be shared by a batch of
         # worlds. Their timers and latched verdicts must never be shared.
         self._verifiers = {name: deepcopy(value) for name, value in verifiers.items()}
@@ -203,6 +207,8 @@ class TaskHost(ManagerBasedRLEnv):
             self.verified = verdict == "passed"
             if verdict != "not_evaluated":
                 self.last_verified = self.verified
+        if not self.score_reward:
+            return observation, reward, terminated, truncated, info
         bonus = self.scoring.reward
         info["reward_terms"][REWARD] = info["reward_terms"].get(REWARD, 0.0) + bonus
         return observation, reward + bonus, terminated, truncated, info
@@ -243,3 +249,38 @@ class TaskHost(ManagerBasedRLEnv):
             raise
         self.last_verified = self.verified
         return result
+
+
+class ClientView(Wrapper):
+    """What a client on the other end of ``serve`` gets of a task.
+
+    That is what a policy may see: the observations of the actor group, whether the
+    episode is over, and the rewards of ``task.py``. Nothing of the scorer is in it: no
+    verdict, no ledger, and not the reward that ``score.py`` writes.
+    """
+
+    INFO = ("ticks", "physics_ticks")
+
+    def __init__(self, env):
+        from ..policy import policy_observation_key  # loads torch
+
+        super().__init__(env)
+        env.score_reward = False
+        self._group = policy_observation_key(env.observation_space)
+
+    @property
+    def observation_space(self):
+        space = self.env.observation_space
+        return space if self._group is None else Dict({self._group: space[self._group]})
+
+    def observation(self, observation):
+        group = self._group
+        return observation if group is None else {group: observation[group]}
+
+    def reset(self, *, seed=None, options=None):
+        observation, _ = super().reset(seed=seed, options=options)
+        return observation, {}
+
+    def step(self, action, *, modes=None, dt=None):
+        *result, info = super().step(action, modes=modes, dt=dt)
+        return (*result, {key: info[key] for key in self.INFO})

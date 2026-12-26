@@ -163,6 +163,7 @@ class OpenEnv(unittest.TestCase):
         open_env(self.root).close()  # the other task still opens
         with self.assertRaisesRegex(ValueError, "Write it from .*verifier.md"):
             open_env(self.root, task="cube_lower")
+        (self.root / "tasks/cube-lift/instruction.md").unlink()
         with self.assertRaisesRegex(ValueError, "Task 'cube-lift' needs a local"):
             register_bundle(self.root, "cube-lift")
 

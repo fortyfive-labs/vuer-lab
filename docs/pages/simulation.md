@@ -118,6 +118,15 @@ vuer-lab --bundle ./cartpole serve
 vuer-lab --bundle ./cartpole serve --socket /run/vuer/cartpole.sock
 ```
 
+A task written as text, a folder with `instruction.md`, `score.py` and `verifier.py`, needs no registration. Name it, and the environment if it is not the task's own:
+
+```sh
+vuer-lab --bundle ./yam-tasks --task cube-lift serve
+vuer-lab --bundle ./yam-tasks --task cube-lift serve --env yam-workbench --socket /run/vuer/lift.sock
+```
+
+The client gets what a policy may see: the `actor` group of the observations, whether the episode is over, and the rewards of `task.py`. The verdict, the ledger, the other observation groups and the reward that `score.py` writes stay on the server. So a client that acts well does not learn whether it passed. To score a policy, use `vuer-lab evaluate`.
+
 When Vuer Lab registers the task, a backend selected in the checkout index takes precedence. Otherwise Vuer Lab uses the backend setting above, then the task's `defaultBackend`. Use a name from the task's `backends` map. The client needs only the endpoint and credentials.
 
 Both WebSocket commands listen on `127.0.0.1:8767` by default. To listen on a network interface, pass `--host`, `--cert`, and `--key` and connect with `wss://`. Each authenticated client owns one environment. Set `--max-clients` to control how many simulation instances the host can open concurrently.

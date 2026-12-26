@@ -5,8 +5,11 @@ import os
 import re
 from pathlib import Path
 
+from vuer_env.registry import register
+
 from .tasks import TaskRegistry, load_task
 from .tasks.folders import has_scoring, load_module
+from .tasks.providers import ClientView
 
 
 def _read_bundle(root: Path):
@@ -195,17 +198,46 @@ def open_task(root, task: str | None = None, *, env: str | None = None, scoring=
     return open_registered(register_bundle(root, task)[0])
 
 
-def register_bundle(root: Path, task: str | None = None) -> tuple[str, str]:
-    """Register the environment that a task entry's backend builds."""
+def open_task_for_clients(root, task: str, *, env: str | None = None):
+    """Open a task written as text without anything of its scorer. ``serve`` uses it."""
+    return ClientView(open_task(root, task, env=env))
+
+
+def register_bundle(
+    root: Path,
+    task: str | None = None,
+    *,
+    env: str | None = None,
+    for_clients: bool = False,
+) -> tuple[str, str]:
+    """Register a task of a bundle, and return its environment ID and its reference.
+
+    The task's backend builds the environment and names it. A task written as text has no
+    backend: ``open_task`` opens it, in ``env`` if you name one, and its ID is the name of
+    its entry. ``for_clients`` registers what ``serve`` may show of such a task.
+    """
     root, index, entries = _read_bundle(root)
+    if task not in entries and task is not None:
+        task = task_name(root, task)
     task = _select(entries, index, "task", task)
+    bundle_ref = index.get("ref", "") if task == index.get("entry") else ""
+    if not entries[task].get("backends") and _task_id(task) in _task_folders(
+        root, entries
+    ):
+        load_task(_folder(root, entries[task], "instruction.md"))  # can it be scored?
+        env = _select(entries, index, "env", env or task_env(root, task))
+        factory = open_task_for_clients if for_clients else open_task
+        register(task, f"{__name__}:{factory.__name__}", root=root, task=task, env=env)
+        return task, bundle_ref
+    if env is not None:
+        raise ValueError(f"--env needs a task written as text, and {task!r} is not one")
     path, module = _load_backend(root, index, entries, task)
-    register = getattr(module, "register_tasks", None) or getattr(
+    register_tasks = getattr(module, "register_tasks", None) or getattr(
         module, "register", None
     )
-    if not callable(register):
+    if not callable(register_tasks):
         raise TypeError(f"{path} must expose register_tasks() or register()")
-    result = register()
+    result = register_tasks()
     target = (
         result
         if isinstance(result, str)
@@ -213,5 +245,4 @@ def register_bundle(root: Path, task: str | None = None) -> tuple[str, str]:
     )
     if not isinstance(target, str) or not target:
         raise ValueError(f"{path} must return the registered environment ID")
-    bundle_ref = index.get("ref", "") if task == index.get("entry") else ""
     return target, bundle_ref
