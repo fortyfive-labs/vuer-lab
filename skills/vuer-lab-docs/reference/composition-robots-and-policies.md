@@ -1,6 +1,44 @@
 # Robots, policies and demonstrations
 
 Suppose you have a recording of a robot placing a cube in a tray. You can watch the cube land in the tray, but can you get the same result by running the recorded commands? You need to know which simulation produced the recording, down to the hand mounted on the arm and how the controller interpreted each command.
+## Run a task from a bundle
+
+Which simulation did the policy run against? Start with the task. The bundle declares its environment dependency and supplies the scoring rules. Pin the task revision and keep the resolved dependency hashes with the recording.
+
+With Vuer Lab 0.2.2, the DreamLake CLI and a trusted MuJoCo task bundle that supplies an oracle, try the following. Set `TASK_REF` to a pinned reference you can read and `TASK` to its task name. Run in a fresh directory.
+
+```sh
+uv pip install 'vuer-lab[eval]==0.2.2' mujoco pillow
+dl bundle pull "${TASK_REF:?set a pinned task reference}" -o tasks
+vuer-lab --bundle tasks --task "${TASK:?set the task name}" evaluate oracle --seeds 0 --out reports/oracle
+vuer-lab --bundle tasks --task "$TASK" evaluate nop --seeds 0 --out reports/nop
+vuer-lab --bundle tasks --task "$TASK" verify reports/oracle
+vuer-lab --bundle tasks --task "$TASK" verify reports/nop
+```
+
+The two policies start from the same seed. Compare their scores. A failed task can still pass `verify` because verification checks whether the saved ledger reproduces the verdict. It does not run the simulation again.
+
+## Record a task trajectory in the preview
+
+The [task recording branch](https://github.com/fortyfive-labs/vuer-lab/tree/feature/task-recording/examples/bundle-tasks) adds `unroll` and `verify-policy`. From the checkout, with the same task directory and variables, use a single robot with named MuJoCo joints and position commands.
+
+```sh
+uv pip install -e . -e 'packages/vuer-lab[record,eval]' mujoco pillow
+vuer-lab --bundle tasks --task "$TASK" unroll oracle --seed 0 --robot arm --output trial
+python -m vuer_lab.check_signals trial/composition.yaml
+```
+
+The robot name labels the recorded channels. A gripper can take one command and move two fingers. Select the measured finger by name, even if it has no command of its own. Substitute the names from your task.
+
+```python
+from vuer_lab.record import Recording
+
+trial = Recording.open("trial")
+view = trial.select(entity="cube", joint="arm/left_finger")
+print(view.columns.keys())
+```
+
+## Try the full composition preview
 
 These examples use the **Vuer Lab composition preview**. They require a preview checkout containing `examples/policy-sources/select_state.py` and `vuer_lab.sensors`, the DreamLake CLI and read access to the example bundles. From that checkout, use a Python 3.11 environment with
 
@@ -258,7 +296,7 @@ cat > provider.json <<'JSON'
   "runner": {"action_hz": 50}
 }
 JSON
-vuer-lab check manifest.json provider.json
+vuer-lab verify-policy manifest.json provider.json
 ```
 
 You should see `Compatible declared interfaces`. Change the provider’s `action_hz` to 25 and run the check again. It exits with an error identifying `runner.action_hz`. The CLI compares only the declared requirements. Include the joint order, units, observation layout and calibration requirements to check them too. A passing result says nothing about the quality of the policy or whether the physical camera matches its calibration.
