@@ -5,10 +5,10 @@ Suppose you have a recording of a robot placing a cube in a tray. You can watch 
 
 Which simulation did the policy run against? Start with the task. The bundle declares its environment dependency and supplies the scoring rules. Pin the task revision and keep the resolved dependency hashes with the recording.
 
-With Vuer Lab 0.2.2, the DreamLake CLI and a trusted MuJoCo task bundle that supplies an oracle, try the following. Set `TASK_REF` to a pinned reference you can read and `TASK` to its task name. Run in a fresh directory.
+With Vuer Lab 0.2.5, the DreamLake CLI and a trusted MuJoCo task bundle that supplies an oracle, try the following. Set `TASK_REF` to a pinned reference you can read and `TASK` to its task name. Run in a fresh directory.
 
 ```sh
-uv pip install 'vuer-lab[eval]==0.2.2' mujoco pillow
+uv pip install 'vuer-lab[eval]==0.2.5' mujoco pillow
 dl bundle pull "${TASK_REF:?set a pinned task reference}" -o tasks
 vuer-lab --bundle tasks --task "${TASK:?set the task name}" evaluate oracle --seeds 0 --out reports/oracle
 vuer-lab --bundle tasks --task "$TASK" evaluate nop --seeds 0 --out reports/nop
@@ -18,12 +18,12 @@ vuer-lab --bundle tasks --task "$TASK" verify reports/nop
 
 The two policies start from the same seed. Compare their scores. A failed task can still pass `verify` because verification checks whether the saved ledger reproduces the verdict. It does not run the simulation again.
 
-## Record a task trajectory in the preview
+## Record a task trajectory
 
-The [task recording branch](https://github.com/fortyfive-labs/vuer-lab/tree/feature/task-recording/examples/bundle-tasks) adds `unroll` and `verify-policy`. From the checkout, with the same task directory and variables, use a single robot with named MuJoCo joints and position commands.
+Vuer Lab 0.2.5 adds `unroll` and `verify-policy`. The [bundle example](https://github.com/fortyfive-labs/vuer-lab/tree/main/examples/bundle-tasks) uses a single robot with named MuJoCo joints and position commands. Keep the same task directory and variables.
 
 ```sh
-uv pip install -e . -e 'packages/vuer-lab[record,eval]' mujoco pillow
+uv pip install 'vuer-lab[record,eval]==0.2.5' mujoco pillow
 vuer-lab --bundle tasks --task "$TASK" unroll oracle --seed 0 --robot arm --output trial
 python -m vuer_lab.check_signals trial/composition.yaml
 ```
