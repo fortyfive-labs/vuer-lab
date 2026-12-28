@@ -514,6 +514,11 @@ def main(argv=None):
         metavar="SOURCE/PATH",
         help="upload the episode to a fresh DreamLake Source path",
     )
+    roll.add_argument(
+        "--dash",
+        metavar="NAMESPACE/PROJECT",
+        help="stream state and actions to a new Dash run",
+    )
     roll.add_argument("--namespace", help="DreamLake namespace for the Source")
     roll.add_argument(
         "--output", type=Path, help="keep a recording in a new local directory"
@@ -526,22 +531,25 @@ def main(argv=None):
 
             if not args.bundle or not args.task:
                 raise ValueError("Supply --bundle and --task together")
-            if not args.target and not args.output:
-                raise ValueError("Supply --output or --target")
-            print(
-                json.dumps(
-                    unroll(
-                        args.bundle,
-                        policy=args.policy,
-                        task=args.task,
-                        robot=args.robot,
-                        seed=args.seed,
-                        target=args.target,
-                        namespace=args.namespace,
-                        directory=args.output,
-                    )
+            if not (args.target or args.output or args.dash):
+                raise ValueError("Supply --output, --target or --dash")
+            from .dash import trajectory_run
+
+            with trajectory_run(args.dash, args.task, args.seed) as run:
+                result = unroll(
+                    args.bundle,
+                    policy=args.policy,
+                    task=args.task,
+                    robot=args.robot,
+                    seed=args.seed,
+                    target=args.target,
+                    namespace=args.namespace,
+                    directory=args.output,
+                    dash=run,
                 )
-            )
+                if run is not None:
+                    result["dash_id"] = run.id
+            print(json.dumps(result))
             return
         if args.command == "verify-policy":
             from .compatibility import check_contract

@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -217,3 +217,31 @@ def dash_episodes(project, task, planned=None):
         return f"https://dreamlake.ai/{quote(parts[0], safe='')}/dash/{path}"
 
     return save
+
+
+@contextmanager
+def trajectory_run(project, task, seed):
+    """Own the CLI run lifecycle. Python callers open their own run."""
+    if project is None:
+        yield None
+        return
+    if not re.fullmatch(r"[\w-][\w.-]*/[\w-][\w.-]*", project):
+        raise ValueError("--dash takes NAMESPACE/PROJECT")
+    try:
+        from dreamlake.dash import Experiment
+    except ImportError as error:
+        raise ValueError("--dash needs vuer-lab[dash]") from error
+    from uuid import uuid4
+
+    # Keep the CLI JSON result separate from SDK progress messages.
+    import sys
+
+    with redirect_stdout(sys.stderr):
+        experiment = Experiment(
+            prefix=f"{project}/{task}/seed-{seed}/{uuid4().hex}",
+            root=None,
+            url=os.environ.get("DREAMLAKE_REMOTE", "https://api.dreamlake.ai"),
+            tags=["vuer-lab", "trajectory"],
+        )
+        with experiment.run as run:
+            yield run

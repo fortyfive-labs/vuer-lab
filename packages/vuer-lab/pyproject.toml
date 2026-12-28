@@ -27,7 +27,7 @@ tasks = ["PyYAML>=6,<7"]
 record = ["pyarrow>=14", "PyYAML>=6,<7"]
 # Stores the ledger of `vuer-lab test`.
 eval = ["dreamlake-eval>=0.3,<0.4"]
-dash = ["dreamlake>=0.46.2,<1"]
+dash = ["dreamlake>=0.46.2,<1", "dreamlake-dash>=0.1.4,<0.2"]
 
 [project.scripts]
 vuer-lab = "vuer_lab.cli:main"
