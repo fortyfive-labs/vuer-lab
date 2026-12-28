@@ -1,5 +1,6 @@
 """Capture a MuJoCo JointSpace rollout while the bundle owns scoring and reset."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from .signals import recording_signals
 class Measured:
     """Observe state immediately before each command, plus a final measurement."""
 
-    def __init__(self, env, robot):
+    def __init__(self, env, robot, *, dash=None, save=True):
         import mujoco as mj
         from vuer_env.spaces import JointSpace
 
@@ -50,7 +51,9 @@ class Measured:
             ):
                 self.joints.append(name)
                 self.units[name] = (
-                    "rad" if mj.mjtJoint(int(joint.type[0])) == mj.mjtJoint.mjJNT_HINGE else "m"
+                    "rad"
+                    if mj.mjtJoint(int(joint.type[0])) == mj.mjtJoint.mjJNT_HINGE
+                    else "m"
                 )
             else:
                 raise ValueError("Expected named scalar robot joints and free objects")
@@ -75,12 +78,19 @@ class Measured:
                 "components": ["x", "y", "z", "qx", "qy", "qz", "qw"],
                 "units": ["m"] * 3 + ["1"] * 4,
             }
-        self.writer = Recorder()
+        self.writer = Recorder() if save else None
+        self.dash = dash
+        self.tracks = {}
+        if dash is not None:
+            for spec in self.bindings.values():
+                column = spec["column"]
+                if column not in self.tracks:
+                    self.tracks[column] = dash.tracks(column.lstrip("/"))
 
     def __getattr__(self, key):
         return getattr(self.env, key)
 
-    def capture(self, action):
+    def capture(self, action, *, final=False):
         data = self.scene.data
         state = {
             self.base + "/joints": [data.joint(n).qpos[0] for n in self.joints],
@@ -88,7 +98,12 @@ class Measured:
         }
         for name, i in self.free:
             state[f"/entities/{name}/pose"] = data.joint(i).qpos[[0, 1, 2, 4, 5, 6, 3]]
-        self.writer.add(state, data.time)
+        if self.writer is not None:
+            self.writer.add(state, data.time)
+        for column, track in self.tracks.items():
+            if final and column == self.base + "/ctrl":
+                continue
+            track.append(_ts=float(data.time), value=np.asarray(state[column]).tolist())
 
     def step(self, action):
         self.last = np.array(action, copy=True)
@@ -96,7 +111,11 @@ class Measured:
         return self.env.step(action)
 
     def finish(self):
-        self.capture(self.last)
+        self.capture(self.last, final=True)
+        if self.dash is not None:
+            self.dash.tracks.flush()
+        if self.writer is None:
+            return None
         demo = self.writer.recording()
         demo.metadata.update(
             signals=recording_signals(demo.columns, self.bindings),
@@ -107,22 +126,16 @@ class Measured:
         return demo
 
 
-def run_task(root, task, policy, seed, index, robot):
+def run_task(root, task, policy, seed, index, robot, *, dash=None, save=True):
     import mujoco
     from importlib.metadata import version
 
     with open_task(root, task) as env:
-        measured = Measured(env, robot)
+        measured = Measured(env, robot, dash=dash, save=save)
         policy = PolicyProcess(Path(policy))
-        report = run_seed(
-            measured, policy, seed, measured.unwrapped.cfg.scene.episode_steps
-        )
-        if report.get("error"):
-            raise ValueError(report["error"])
-        demo = measured.finish()
         name = task_name(root, measured.unwrapped.task_id)
-        demo.metadata.update(_describe(env, policy))
-        demo.metadata.update(
+        metadata = _describe(env, policy)
+        metadata.update(
             task=name,
             env=task_env(root, name),
             seed=seed,
@@ -130,6 +143,23 @@ def run_task(root, task, policy, seed, index, robot):
             mujoco=mujoco.__version__,
             vuer_lab=version("vuer-lab"),
         )
+        if dash is not None:
+            dash.params.set(
+                **metadata,
+                entry=index["ref"],
+                effective_hash=index["effectiveHash"],
+                capture="state",
+                quaternion="xyzw",
+                signals_json=json.dumps(measured.bindings, sort_keys=True),
+            )
+        report = run_seed(
+            measured, policy, seed, measured.unwrapped.cfg.scene.episode_steps
+        )
+        if report.get("error"):
+            raise ValueError(report["error"])
+        demo = measured.finish()
+        if demo is not None:
+            demo.metadata.update(metadata)
         return demo, {
             k: report[k] for k in ("length", "success", "terminated", "truncated")
         }

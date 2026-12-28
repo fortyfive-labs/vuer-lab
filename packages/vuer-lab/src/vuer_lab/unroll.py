@@ -31,7 +31,10 @@ def unroll(
     directory=None,
     task=None,
     robot="arm",
+    dash=None,
 ):
+    """Stream to an open Dash run and optionally keep a local or Source copy."""
+    bundle = Path(bundle)
     if namespace and not target:
         raise ValueError("--namespace requires --target")
     if target:
@@ -40,7 +43,16 @@ def unroll(
     index = json.loads((bundle / ".dreamlake/bundle-index.json").read_text())
     from .task_recording import run_task
 
-    demo, metrics = run_task(bundle, task, policy, seed, index, robot)
+    demo, metrics = run_task(
+        bundle,
+        task,
+        policy,
+        seed,
+        index,
+        robot,
+        dash=dash,
+        save=bool(target or directory),
+    )
     result = dict(metrics)
     if target or directory:
         demo.metadata.update(entry=index["ref"], effective_hash=index["effectiveHash"])
