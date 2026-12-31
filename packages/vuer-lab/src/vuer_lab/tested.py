@@ -8,6 +8,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .bundles import Checkout, _read_bundle, task_name
+from .tasks.folders import VERIFIER
+from .tasks.providers import TaskProvider
 
 PACKAGES = ("vuer-lab", "vuer-env", "mujoco")
 SKIPPED = {"__pycache__", ".git", ".dreamlake", "node_modules", "MUJOCO_LOG.TXT"}
@@ -20,44 +22,58 @@ def describe_files(host, policy, max_steps: int) -> dict:
 
     Each ``..._files`` is one digest over names and contents. ``files`` is the one of
     everything that the entries of the task and its env use, as the manifest says, with
-    these entries, the ``env.py`` that ran and the other bundles. ``task_files`` and
+    these entries, the ``env.py`` that ran and all other bundles. ``task_files`` and
     ``scoring_files`` are the folder of the task and the code that scores it, and
-    ``..._from`` is their place in the bundle, or ``elsewhere``. ``bundle`` is the published
-    version that was pulled, and ``bundle_changed`` names the files that are not as
-    published, or is ``None`` when that could not be checked.
+    ``..._from`` is their place in the bundle, or ``elsewhere``, or ``given`` for code that
+    was passed as an object. ``bundle`` is the published version that was pulled.
+    ``bundle_changed`` names the files that are not as published, or is ``None`` when that
+    could not be checked, and ``bundle_unchecked`` the other bundles that this version does
+    not list.
     """
-    about = {"packages": dict(_versions()), "max_steps": max_steps}
+    about = {"packages": dict(_versions()), "max_steps": int(max_steps)}
+    known = {}  # each file is read once
     if inputs := getattr(policy, "inputs", None):
         about["inputs"] = {
-            key: digest(value) if isinstance(value, Path) else "given"
+            key: digest(value, known) if isinstance(value, Path) else "given"
             for key, value in inputs.items()
         }
     opened = getattr(host, "_checkout", None)
     opened = opened if isinstance(opened, Checkout) else None
     provider = getattr(host, "task_provider", None)
-    scoring = getattr(host, "scoring", None)
-    places = {
-        "task": getattr(provider, "folder", None),
-        "scoring": getattr(scoring, "folder", None)
-        or getattr(provider, "verifier", None),
-    }
+    places = {}
+    if isinstance(provider, TaskProvider):
+        places = {"task": provider.folder, "scoring": _scoring(host, provider)}
     for name, place in places.items():
-        if place is not None:
-            place = Path(place).resolve()
-            inside = opened is not None and place.is_relative_to(opened.root)
-            about[f"{name}_from"] = _name(place, opened.root) if inside else "elsewhere"
-            about[f"{name}_files"] = digest(place)
+        if place is None:
+            about[f"{name}_from"] = "given"
+            continue
+        place = Path(place).resolve()
+        inside = opened is not None and place.is_relative_to(opened.root)
+        about[f"{name}_from"] = _name(place, opened.root) if inside else "elsewhere"
+        about[f"{name}_files"] = digest(place, known)
     if opened is not None:
-        about |= _describe_bundle(host, opened)
+        about |= _describe_bundle(host, opened, known)
     return about
 
 
-def digest(path) -> str:
+def _scoring(host, provider):
+    """The folder or the file with the code that judges, if it is from one."""
+    if scoring := getattr(host, "scoring", None):
+        return scoring.folder
+    if provider.folder is None and provider.verifier is None:
+        return None
+    file = provider.verifier or provider.folder / VERIFIER
+    check = getattr(type(getattr(host, "_verifier", None)), "check", None)
+    ran = getattr(getattr(check, "__code__", None), "co_filename", "")
+    return file if os.path.realpath(ran) == os.path.realpath(file) else None
+
+
+def digest(path, known: dict | None = None) -> str:
     """One digest over a file, or over the names and the contents of a folder's files."""
-    path = Path(path)
+    path, known = Path(path), {} if known is None else known
     if os.path.isfile(path):
-        return _sha256(path)
-    return _whole(path, _walk(path))
+        return _sha256(path, known)
+    return _whole(path, _walk(path), known)
 
 
 def _versions():
@@ -68,25 +84,35 @@ def _versions():
             pass
 
 
-def _describe_bundle(host, opened):
+def _describe_bundle(host, opened, known):
     root, index, entries = _read_bundle(opened.root)
     task = opened.task or task_name(root, host.task_id)
     found = _needed(entries, (opened.env, task))
     files = {file for entry in found.values() for file in _uses(root, entry)}
-    # An index of another entry says nothing about the files of this one.
-    ours = index.get("parts") and index.get("entry") in (None, task, opened.env)
-    refs = [part.get("dir") for part in index["parts"]] if ours else [".dreamlake/refs"]
-    files |= {file for ref in refs if ref for file in _walk(root / ref)}
+    others = sorted((root / ".dreamlake/refs").glob("*/*"))
     about = {
         "files": _whole(
-            root, files, json.dumps(found, sort_keys=True), _name(opened.loaded, root)
+            root,
+            files.union(*map(_walk, others)),
+            known,
+            json.dumps(found, sort_keys=True),
+            _name(opened.loaded, root),
         )
     }
-    if ours:
+    # An index of another entry says nothing about the files of this one.
+    if index.get("parts") and index.get("entry") in (None, task, opened.env):
+        listed = {root / part.get("dir", "") for part in index["parts"]}
+        for other in listed.intersection(others):
+            files |= set(_walk(other))
         about |= {
             "bundle": index.get("ref"),
             "bundle_hash": index.get("effectiveHash") or index.get("rootHash"),
             "bundle_changed": _changed(root, index, files),
+            "bundle_unchecked": [
+                "/".join(_name(other, root).split("/")[2:])
+                for other in others
+                if other not in listed
+            ],
         }
     return about
 
@@ -116,11 +142,15 @@ def _uses(root, entry):
     """The files of an entry: folders, name prefixes such as ``a/b*``, or ``/`` for all."""
     uses = entry.get("uses")
     for use in [*(["/"] if uses is None else uses), entry.get("path") or ""]:
-        place = use.lstrip("/")
-        if use and ".." not in Path(place).parts:
-            whole = os.path.exists(root / place)
-            for path in [root / place] if whole else root.glob(place):
-                if path == root or not _skipped(path):
+        place = root / use.lstrip("/")
+        if not use or ".." in place.parts:
+            continue
+        if os.path.exists(place) or not use.endswith("*"):
+            yield from _walk(place)
+        elif os.path.isdir(place.parent):
+            for name in os.listdir(place.parent):
+                path = place.parent / name
+                if name.startswith(place.name.rstrip("*")) and not _skipped(path):
                     yield from _walk(path)
 
 
@@ -136,43 +166,44 @@ def _skipped(path):
 
 def _walk(path):
     """A file, or all files in a folder, also in the folders that it links."""
-    if not os.path.isdir(path):
-        if os.path.isfile(path):
-            yield path
-        return
-    seen, unreadable = set(), []
-    for at, folders, names in os.walk(
-        path, followlinks=True, onerror=lambda error: unreadable.append(error.filename)
-    ):
-        if (real := os.path.realpath(at)) in seen:
-            folders.clear()  # a link back to where we were
+    todo = [(path, ())]
+    while todo:
+        path, above = todo.pop()
+        if not os.path.isdir(path):
+            if os.path.isfile(path):
+                yield path
             continue
-        seen.add(real)
-        folders[:] = [name for name in folders if not _skipped(Path(at, name))]
-        for name in names:
-            if os.path.isfile(file := Path(at, name)) and not _skipped(file):
-                yield file
-    yield from map(Path, unreadable)
+        if (real := os.path.realpath(path)) in above:
+            continue  # a link back to where we were
+        try:
+            names = os.listdir(path)
+        except OSError:
+            yield path
+            continue
+        inside = [Path(path, name) for name in names]
+        todo += [(file, (*above, real)) for file in inside if not _skipped(file)]
 
 
-def _sha256(file):
-    known = hashlib.sha256()
-    try:
-        with open(file, "rb") as data:
-            while part := data.read(1 << 20):
-                known.update(part)
-    except OSError:
-        return GONE
-    return "sha256:" + known.hexdigest()
+def _sha256(file, known):
+    if file not in known:
+        whole = hashlib.sha256()
+        try:
+            with open(file, "rb") as data:
+                while part := data.read(1 << 20):
+                    whole.update(part)
+            known[file] = "sha256:" + whole.hexdigest()
+        except OSError:
+            known[file] = GONE
+    return known[file]
 
 
-def _whole(root, files: Iterable[Path], *texts) -> str:
+def _whole(root, files: Iterable[Path], known, *texts) -> str:
     whole = hashlib.sha256()
     for text in texts:
         whole.update(text.encode() + b"\0")
     for file in sorted(set(files)):
         name = os.fsencode(file.relative_to(root))
-        whole.update(_sha256(file).encode() + b" " + name + b"\0")
+        whole.update(_sha256(file, known).encode() + b" " + name + b"\0")
     return "sha256:" + whole.hexdigest()
 
 

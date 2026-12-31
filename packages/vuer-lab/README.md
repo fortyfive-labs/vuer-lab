@@ -498,9 +498,10 @@ policy file, of `score.py` and of `verifier.py`, and under `tested`
 |---|---|
 | `files` | One digest over everything the task and its env use, as `uses` in the manifest says, with other bundles, the entries themselves and the `env.py` that ran |
 | `task_files`, `scoring_files` | The digest of the task's folder, and of the folder with `score.py` and `verifier.py` |
-| `task_from`, `scoring_from` | Where in the bundle these are, or `elsewhere` |
+| `task_from`, `scoring_from` | Where in the bundle these are, or `elsewhere`, or `given` for code that was passed as an object |
 | `bundle`, `bundle_hash` | The published version that was pulled with `dl bundle pull`, if there is one |
 | `bundle_changed` | The files that are not as published, with the added and the missing ones. `[]` if all are, `null` if it could not be checked |
+| `bundle_unchecked` | Other bundles in `.dreamlake/refs` that this version does not list. They count in `files` |
 | `inputs`, `max_steps` | The digests of the files given with `--input`, and the step limit |
 | `packages` | The versions of `vuer-lab`, `vuer-env` and `mujoco` |
 

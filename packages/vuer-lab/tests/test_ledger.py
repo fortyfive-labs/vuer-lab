@@ -665,6 +665,7 @@ class Tested(Tasks):
         (linked / "arm.xml").write_text("<mujoco/>")
         (self.env.parent / "assets").symlink_to(linked)
         (linked / "back").symlink_to(self.env.parent)
+        (self.env.parent / "same").symlink_to(linked)
         first = self.tested()
         self.differ(first, self.tested())
         self.assertNotIn("bundle", first)
@@ -683,6 +684,9 @@ class Tested(Tasks):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("")
         self.differ(first, self.tested())
+        (self.env.parent / "same").unlink()
+        self.differ(first, self.tested(), "files")
+        (self.env.parent / "same").symlink_to(linked)
         for file, keys in (
             (self.env, ["files"]),
             (room, ["files"]),
@@ -698,7 +702,7 @@ class Tested(Tasks):
 
     def test_an_entry_that_uses_the_whole_bundle(self):
         (self.root / "lib").mkdir()
-        for uses in (["/"], ["*"], None):
+        for uses in (["/"], ["*"], ["li**"], None):
             with self.subTest(uses=uses):
                 self.bench["uses"] = [*(uses or []), "envs/bench/"]
                 if uses is None:  # as DreamLake reads it, no list means everything
@@ -797,6 +801,7 @@ class Tested(Tasks):
         self.assertEqual(found["bundle"], "lab/tasks@3#cube-raise")
         self.assertEqual(found["bundle_hash"], "blake3:all")
         self.assertEqual(found["bundle_changed"], [])
+        self.assertEqual(found["bundle_unchecked"], ["lab/sofa@2"])
         self.env.write_text(self.env.read_text() + "\n")
         room.write_text("<other/>")
         (self.folder / os.fsdecode(b"caf\xe9.txt")).write_text("")
@@ -813,6 +818,50 @@ class Tested(Tasks):
             (self.folder / f"extra-{number:02}.txt").write_text("")
         names = self.tested()["bundle_changed"]
         self.assertEqual((len(names), names[-1]), (21, "and 14 more"))
+
+    def test_a_whole_bundle_without_the_ones_it_needs(self):
+        self.publish()  # its index lists no other bundle
+        room = self.ref() / "room.xml"
+        first = self.tested()
+        self.assertEqual(first["bundle_unchecked"], ["lab/room@1"])
+        room.write_text("<other/>")
+        self.differ(first, self.tested(), "files")
+
+    def test_a_run_in_a_folder_that_the_task_uses(self):
+        run_evaluation(self.open(), "nop", [0], out=self.env.parent)
+        first = self.tested()
+        self.env.write_text(self.env.read_text() + "\n")
+        self.differ(first, self.tested(), "files")
+
+    def test_a_verifier_that_is_an_object(self):
+        class Always:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def validate(self, scene):
+                pass
+
+            reset = validate
+
+            def check(self, scene):
+                return self.answer
+
+        folder = self.root / "tasks/cube-lift"
+        provider, verifier = load_task(folder)
+        for judge, place in (
+            (verifier, "tasks/cube-lift/tests/verifier.py"),
+            (Always(True), "given"),
+        ):
+            env = open_env(
+                self.root, task="cube_lift", tasks={"cube_lift": (provider, judge)}
+            )
+            self.addCleanup(env.close)
+            out = self.root / f"pair/{place}"
+            run_evaluation(env, "nop", [0], out=out, max_steps=np.int64(4))
+            trial = json.loads((out / "ledger/eval.json").read_text())["trials"][0]
+            found = trial["context"]["tested"]
+            self.assertEqual(found["scoring_from"], place)
+            self.assertEqual("scoring_files" in found, place != "given")
 
     def test_a_manifest_that_was_added(self):
         manifest = self.root / "bundles.json"
