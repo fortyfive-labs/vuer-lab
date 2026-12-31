@@ -7,6 +7,7 @@ from copy import copy
 from pathlib import Path
 
 import numpy as np
+from vuer_env import task_card
 from vuer_env.spaces import Dict, JointSpace, TwistSpace
 from vuer_env.wrappers import DeltaJointAction, DeltaPoseAction, Wrapper
 
@@ -50,12 +51,12 @@ def policy_for(env, policy) -> PolicyProcess:
 
 
 def instruction(env) -> str:
-    """The text of ``instruction.md``, or nothing for a task that is not written as text."""
+    """What ``instruction.md`` says, with its variables filled in, or nothing for a task without text."""
     env = getattr(env, "unwrapped", env)
     folder = getattr(getattr(env, "task_provider", None), "folder", None)
     if folder is None:
         return ""
-    return (folder / "instruction.md").read_text(encoding="utf-8").strip()
+    return task_card.instruction(folder).strip()
 
 
 def solutions(env) -> dict[str, Path]:
