@@ -116,7 +116,7 @@ def _target_segment(target: str) -> str:
         endpoint = urlsplit(target)
         return _segment(f"{endpoint.hostname or 'remote'}{endpoint.path.rstrip('/')}")
     if is_shared_memory(target):
-        return _segment(f"shm-{Path(target[len('shm://'):]).stem}")
+        return _segment(f"shm-{Path(target[len('shm://') :]).stem}")
     return _segment(target.rsplit("/", 1)[-1])
 
 

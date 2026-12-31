@@ -38,7 +38,8 @@ def describe_files(host, policy, max_steps: int) -> dict:
     scoring = getattr(host, "scoring", None)
     places = {
         "task": getattr(provider, "folder", None),
-        "scoring": getattr(scoring, "folder", None) or getattr(provider, "verifier", None),
+        "scoring": getattr(scoring, "folder", None)
+        or getattr(provider, "verifier", None),
     }
     for name, place in places.items():
         if place is not None:

@@ -26,7 +26,7 @@ from vuer_lab.cli import main
 from vuer_lab.config import check_seeds, draw_seeds
 from vuer_lab.dash import origin
 from vuer_lab.episodes import check_task, evaluate_episodes
-from vuer_lab.policy_process import PolicyProcess
+from vuer_lab.policy_process import PolicyError, PolicyProcess
 from vuer_lab.runs import run_evaluation, verify_run
 from vuer_lab.tasks import Ledger
 from vuer_lab.tasks.folders import load_scoring, load_task
@@ -255,7 +255,9 @@ class Runs(Tasks):
         self.assertEqual((out / "ledger/events.jsonl").read_bytes(), before)
         score = self.folder / "score.py"
         score.write_text(score.read_text() + "# new\n")
-        self.assertIn("so the numbers are from the earlier one", self.cli("verify", out))
+        self.assertIn(
+            "so the numbers are from the earlier one", self.cli("verify", out)
+        )
 
     @unittest.skipIf(ROOT, "root can open every folder")
     def test_without_root_what_is_beside_the_run_does_not_matter(self):
@@ -342,8 +344,9 @@ class Runs(Tasks):
 
         words = ("evaluate", "oracle", "--episodes", 1)
         os.environ["DREAMLAKE_DASH"] = "team/arm"
-        with patch("vuer_lab.dash.dash_episodes", dash), patch(
-            "vuer_lab.runs.dash_episodes", dash
+        with (
+            patch("vuer_lab.dash.dash_episodes", dash),
+            patch("vuer_lab.runs.dash_episodes", dash),
         ):
             text = self.cli(*words)  # not on a machine: nothing is stored
             self.assertIn("DREAMLAKE_DASH is not used: add --out", text)
@@ -527,6 +530,30 @@ class Runs(Tasks):
         self.assertEqual([r["reason"] for r in again], [r["reason"] for r in results])
         self.assertEqual((out / "reward.txt").read_text(), "0.0\n")
 
+    def test_a_policy_that_breaks_after_the_last_step(self):
+        policy, out = self.root / "lift.py", self.root / "run"
+        policy.write_text(LIFT)
+        close, left = (
+            PolicyProcess.close,
+            "The policy left programs that cannot be ended",
+        )
+
+        def fails(process):
+            ran = process._folder is not None
+            close(process)
+            if ran:
+                raise PolicyError(left)
+
+        with patch.object(PolicyProcess, "close", fails):
+            results = run_evaluation(self.open(), policy, [0, 2], out=out)
+        found = [(r["verdict"], r["success"], r["reason"]) for r in results]
+        reason = f"policy_error: {left}"
+        self.assertEqual(found[0], ("failed", False, reason))
+        self.assertEqual(found[1], ("not_evaluated", None, "starts_high"))
+        again = verify_run(out, load_scoring(self.folder).verify)
+        self.assertEqual([r["reason"] for r in again], [reason, "starts_high"])
+        self.assertEqual((out / "reward.txt").read_text(), "0.0\n")
+
     def test_a_simulation_that_breaks_is_not_a_score(self):
         env, out = self.open(), self.root / "run"
         env.scene.step = None
@@ -587,7 +614,9 @@ class Tested(Tasks):
         return trials[0]["context"]["tested"]
 
     def differ(self, one, two, *keys):
-        self.assertEqual({key for key in one | two if one.get(key) != two.get(key)}, set(keys))
+        self.assertEqual(
+            {key for key in one | two if one.get(key) != two.get(key)}, set(keys)
+        )
 
     def ref(self, name="lab/room@1"):
         ref = self.root / ".dreamlake/refs" / name
@@ -602,7 +631,9 @@ class Tested(Tasks):
         def files(folder):
             for path in sorted(folder.rglob("*")):
                 name = path.relative_to(folder).as_posix()
-                hidden = name.startswith((".dreamlake/", "runs/")) or "__pycache__" in name
+                hidden = (
+                    name.startswith((".dreamlake/", "runs/")) or "__pycache__" in name
+                )
                 if path.is_file() and (name in also or not hidden):
                     known = "blake3:" + blake3(path.read_bytes()).hexdigest()
                     yield {"path": name, "hash": known}
@@ -643,7 +674,11 @@ class Tested(Tasks):
         # Another task, notes, caches and a virtual environment say nothing about this one.
         (self.root / "tasks/cube-lift/instruction.md").write_text("Something else.")
         (self.root / "notes.md").write_text("Not used by any entry.")
-        for name in ("__pycache__/env.cpython-312.pyc", "own/pyvenv.cfg", "own/lib/a.py"):
+        for name in (
+            "__pycache__/env.cpython-312.pyc",
+            "own/pyvenv.cfg",
+            "own/lib/a.py",
+        ):
             path = self.env.parent / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("")
@@ -668,7 +703,11 @@ class Tested(Tasks):
                 self.bench["uses"] = [*(uses or []), "envs/bench/"]
                 if uses is None:  # as DreamLake reads it, no list means everything
                     del self.bench["uses"]
-                    backend = {"kind": "backend", "path": "envs/bench/env.py", "uses": []}
+                    backend = {
+                        "kind": "backend",
+                        "path": "envs/bench/env.py",
+                        "uses": [],
+                    }
                     self.entries["sim"] = backend
                     self.bench |= {"backends": {"sim": "#sim"}, "defaultBackend": "sim"}
                 self.bundle.save()
@@ -815,7 +854,10 @@ class Tested(Tasks):
         class Slots:
             __slots__ = ()
 
-        for own in (Slots(), type("Own", (), {"_checkout": property(lambda self: 1)})()):
+        for own in (
+            Slots(),
+            type("Own", (), {"_checkout": property(lambda self: 1)})(),
+        ):
             self.assertIs(_remember(own, self.root, None, None, self.env), own)
 
 
@@ -837,7 +879,9 @@ class Starts(Tasks):
         score = self.folder / "score.py"
         line = '        ledger.metric("error_m", abs(height - scene.goal))\n'
         score.write_text(score.read_text() + line)
-        rule = VERIFIER.replace('ledger["height_m"] > LIMIT_M', 'ledger["error_m"] < 0.01')
+        rule = VERIFIER.replace(
+            'ledger["height_m"] > LIMIT_M', 'ledger["error_m"] < 0.01'
+        )
         (self.folder / "verifier.py").write_text(rule)
 
     def by_heart(self, seeds):
@@ -939,6 +983,12 @@ class Closed(Tasks):
         self.assertTrue(text.endswith(f"chmod -R go= {self.root}"), text)
         rule.chmod(0o600)
         self.runs()
+        # What is not of the bundle may belong to the system, so there is no command.
+        (self.folder / "manual.txt").symlink_to("/etc/passwd")
+        text = self.refuses(
+            "could read /etc/passwd, ", "Put a copy in place of the link"
+        )
+        self.assertNotIn("chmod", text)
 
     def test_an_instruction_with_an_odd_link(self):
         with (self.folder / "instruction.md").open("a") as file:
@@ -947,11 +997,21 @@ class Closed(Tasks):
 
     def test_what_the_policy_owns_or_can_replace(self):
         (self.root / "tasks").chmod(0o755)
-        self.folder.chmod(0o000)
-        os.chown(self.folder, 10001, 10001)
-        self.refuses(f"user 10001, who owns {self.folder}, which tells")
+        for mode in (0o755, 0o000):
+            self.folder.chmod(mode)
+            os.chown(self.folder, 10001, 10001)
+            self.refuses(f"user 10001, who owns {self.folder}, which tells")
         os.chown(self.folder, 0, 0)
         self.runs()
+        for path in self.folder.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o600)
+        self.folder.chmod(0o755)
+        rule = self.folder / "verifier.py"
+        rule.chmod(0o622)
+        self.refuses(
+            f"could replace {rule}", f"write to {rule}. ", f"chmod go-w {rule}"
+        )
+        self.folder.chmod(0o000)
         (self.root / "tasks").chmod(0o777)
         self.refuses("could replace", f"chmod go-w {self.root / 'tasks'}")
         (self.root / "tasks").chmod(0o1777)  # as /tmp: only the owner may move a file
@@ -965,6 +1025,9 @@ class Closed(Tasks):
         self.refuses("could replace", f"chmod go-w {place}", out=place / "new/1")
         (self.root / "link").symlink_to(place)
         self.refuses("could replace", out=self.root / "link/1")
+        place.chmod(0o1777)
+        self.runs(out=place / "in a folder like tmp")
+        self.refuses(f"could replace {place}/ledger", f"go-w {place}", out=place)
         place.chmod(0o755)
         self.runs(out=self.root / "link/1")
         os.chown(place, 10001, 10001)
@@ -988,14 +1051,28 @@ class Closed(Tasks):
             pinned.chmod(mode)
             env = open_env(self.root, task="cube_lift", tasks={"cube_lift": task})
             self.addCleanup(env.close)
-            opens = self.assertRaisesRegex(ValueError, f"could read {pinned}.* go= {pinned}$")
+            opens = self.assertRaisesRegex(
+                ValueError, f"could read {pinned}.* go= {pinned}$"
+            )
             with opens if mode == 0o644 else contextlib.nullcontext():
                 evaluate_episodes(env, self.policy, [0])
 
     def test_the_repository_that_the_task_is_in(self):
-        (self.root / ".git/objects/ab").mkdir(parents=True)
-        self.refuses(f"could read {self.root}/.git/objects", f"go= {self.root}")
-        (self.root / ".git").chmod(0o700)
+        git = self.root / ".git"
+        (git / "objects/ab").mkdir(parents=True)
+        text = self.refuses(f"could read {git}/objects")
+        self.assertTrue(text.endswith(f"chmod -R go= {git}"), text)
+        git.chmod(0o700)
+        self.runs()
+        # A worktree has a file there, which names a folder of the real repository.
+        real = self.root / "real/.git"
+        (real / "worktrees/one").mkdir(parents=True)
+        (real / "worktrees/one/commondir").write_text("../..\n")
+        (real / "objects").mkdir()
+        git.rename(self.root / "old")
+        git.write_text(f"gitdir: {real}/worktrees/one\n")
+        self.refuses(f"could read {real}/objects", f"chmod -R go= {real}")
+        real.chmod(0o700)
         self.runs()
 
     @STORED
@@ -1009,6 +1086,42 @@ class Closed(Tasks):
         text = self.refuses("an earlier run", out=self.root / "runs/3")
         runs = self.root / "runs"
         self.assertTrue(text.endswith(f"go= {runs}/1 '{runs}/a b'"), text)
+
+    @STORED
+    def test_only_what_a_run_wrote_is_an_earlier_run(self):
+        project, runs = self.root / "project", self.root / "runs"
+        (project / "src").mkdir(parents=True)
+        (project / "src/readme.md").write_text("Everybody may read this.")
+        self.runs(out=project)
+        self.runs(out=runs / "1")
+        # What a policy left there: a link in our run, and a folder like a run.
+        (runs / "1/ledger/etc").symlink_to("/etc")
+        (runs / "1/ledger").chmod(0o755)
+        (runs / "1").chmod(0o755)
+        (runs / "left/ledger").mkdir(parents=True)
+        (runs / "left/ledger/eval.json").write_text("{}")
+        for path in (runs / "left", *(runs / "left").rglob("*")):
+            os.chown(path, 10001, 10001)
+        self.runs(out=runs / "2")
+        self.runs(out=self.root / "3")
+        (runs / "1/ledger/eval.json").chmod(0o644)
+        text = self.refuses("an earlier run", out=runs / "4")
+        self.assertTrue(text.endswith(f"go= {runs}/1"), text)
+
+    @STORED
+    def test_handing_over_does_not_follow_a_link(self):
+        victim, out = self.root / "victim", self.root / "yours/1"
+        victim.write_text("")
+        out.parent.mkdir()
+        os.chown(out.parent, 1234, 1235)
+        env = self.open()
+
+        def leaves_a_link(result):
+            (out / "ledger/link").symlink_to(victim)
+
+        run_evaluation(env, self.policy, [0], out=out, say=leaves_a_link)
+        self.assertEqual(victim.stat().st_uid, 0)
+        self.assertEqual((out / "ledger/link").lstat().st_uid, 1234)
 
     @STORED
     def test_results_belong_to_whoever_owns_the_place(self):
@@ -1042,10 +1155,10 @@ class Closed(Tasks):
     def test_a_place_that_does_not_allow_another_owner(self):
         out, chown = self.root / "run", os.chown
 
-        def fails(path, *owner):
+        def fails(path, *owner, **options):
             if path.is_relative_to(out):
                 raise PermissionError("not here")
-            chown(path, *owner)
+            chown(path, *owner, **options)
 
         with (
             patch("vuer_lab.runs.os.chown", fails),

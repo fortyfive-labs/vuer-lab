@@ -103,9 +103,13 @@ def judge(verify, ledger, error=None):
             f"not {answer!r}"
         )
     verdict, reason = answer
+    return _with(error, verdict, None if reason is None else _one_line(reason))
+
+
+def _with(error, verdict, reason):
     if error is not None and verdict != "not_evaluated":
         return "failed", BROKE + _one_line(error)
-    return verdict, None if reason is None else _one_line(reason)
+    return verdict, reason
 
 
 def _one_line(text):
@@ -146,10 +150,14 @@ class Scoring:
         return self.ledger.columns.get(REWARD, [0.0])[-1]
 
     def judge(self, error=None):
-        """End the episode and return its verdict and reason. The rule runs only once."""
+        """End the episode and return its verdict and reason. The rule runs only once.
+
+        An error counts after that too, such as programs that a policy left running.
+        """
         if self.outcome is None:
             self.ledger.save()
-            self.outcome = judge(self.verify, self.ledger, error)
+            self.outcome = judge(self.verify, self.ledger)
+        self.outcome = _with(error, *self.outcome)
         return self.outcome
 
     def failed(self, scene):

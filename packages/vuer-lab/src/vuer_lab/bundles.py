@@ -18,7 +18,9 @@ class Checkout(NamedTuple):
 
     root: Path
     env: str | None  # the entry
-    task: str | None  # the entry, or None for the task that the environment has selected
+    task: (
+        str | None
+    )  # the entry, or None for the task that the environment has selected
     loaded: Path  # the file that built it
 
 
