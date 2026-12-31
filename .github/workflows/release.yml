@@ -5,6 +5,10 @@
 # PyPI trusts exactly this file name in fortyfive-labs/vuer-lab, running in the
 # `pypi` environment (Trusted Publishing), so there is no token to keep. After
 # renaming one of them, change the publisher on PyPI too.
+#
+# The `pypi` environment on GitHub accepts only the branch `publish-production`
+# and asks a reviewer before each upload. Keep both rules: the checks below are
+# those of the pushed commit, and a commit can change them.
 name: Release
 
 on:
@@ -50,6 +54,12 @@ jobs:
           [ "$status" = 404 ] || { echo "vuer-lab $version is on PyPI already (HTTP $status)" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: uv build --out-dir dist packages/vuer-lab
+      # Before the tests, which run code of other packages. `publish` waits for them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
       # With vuer-env from PyPI, as users get it, and not from this checkout.
       - name: The installed package works, first without PyTorch
         run: |
@@ -64,11 +74,6 @@ jobs:
           uv pip install "$wheel[train]"
           cd packages/vuer-lab/tests
           ../../../.venv/bin/python -m pytest -q .
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
 
   publish:
     name: Publish ${{ needs.build.outputs.version }}

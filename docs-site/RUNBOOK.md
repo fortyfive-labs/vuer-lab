@@ -39,6 +39,10 @@ The docs have the version number of the `vuer-lab` package.
    git push origin <merged commit>:refs/heads/publish-production
    ```
 
+   A reviewer of the `pypi` environment approves the upload on the page of the run. If the upload
+   fails, choose **Re-run failed jobs**, which uploads the same files. Pushing the same commit again
+   starts nothing.
+
 3. Check out the merged commit, and in `docs-site/` run:
 
    ```sh

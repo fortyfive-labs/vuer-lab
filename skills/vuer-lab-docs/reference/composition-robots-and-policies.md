@@ -107,7 +107,7 @@ playback, original = yam.run(scene, trial, "playback")
 rerun, changed = yam.run(scene, trial, "resimulate", box=True)
 ```
 
-The name `yam/pick-place` selects a planner installed with the example. For a trained policy, use `vuer_lab.training.load_policy(env, checkpoint, target)` with the matching environment and checkpoint. Opening a recording reads data without importing policy code.
+The name `yam/pick-place` selects a planner installed with the example. For a trained policy, use `vuer_lab.training.load_policy(env, checkpoint, target)` with the matching environment and checkpoint. From version 0.3.0, this needs `vuer-lab[train]`. Opening a recording reads data without importing policy code.
 
 Playback restores measured poses by entity and timestamp. Re-simulation starts from the recorded initial state and applies the controls again. With seed zero, the added box intercepts the transfer. You can still watch the original successful motion in playback.
 
