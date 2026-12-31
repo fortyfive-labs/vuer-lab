@@ -1,6 +1,7 @@
 """Read a task from a folder: ``instruction.md`` and the code that scores it."""
 
 import importlib.util
+from contextlib import suppress
 from pathlib import Path
 
 from vuer_env import task_card
@@ -91,4 +92,7 @@ def _load_verifier(folder, code):
     checks = getattr(load_module(code.resolve()), "Verifier", None)
     if not callable(checks):
         raise TypeError(f"{code} must define Verifier")
-    return checks()
+    judge = checks()
+    with suppress(AttributeError, TypeError):  # the record says where it is from
+        judge._file = code.resolve()
+    return judge

@@ -244,7 +244,9 @@ class PolicyProcess:
         except OSError as error:
             raise RuntimeError(self._cannot_start(error)) from error
         if tried.returncode:
-            raise RuntimeError(self._cannot_start(tried.stderr.decode(errors="replace")))
+            raise RuntimeError(
+                self._cannot_start(tried.stderr.decode(errors="replace"))
+            )
         words = tried.stdout.split(b"\0")[:-1]
         return [
             (how.decode(), names[file], Path(os.fsdecode(place)))
@@ -437,13 +439,17 @@ _FREEING = threading.Lock()  # a late try must not end the next policy of that u
 def _free_user(user):
     """This user, or another one while programs of an earlier policy cannot be ended."""
     with _FREEING:
-        for stuck in tuple(_STUCK):  # perhaps they can now, and then they give up their room
+        for stuck in tuple(
+            _STUCK
+        ):  # perhaps they can now, and then they give up their room
             with suppress(OSError, RuntimeError):
                 _End(stuck).everything(seconds=1)
         if user in _STUCK:
             return next(i for i in count(user + 1000) if not _programs(i))
     if _programs(user):
-        raise RuntimeError(f"User {user} already runs programs. Pass another ID as user=")
+        raise RuntimeError(
+            f"User {user} already runs programs. Pass another ID as user="
+        )
     return user
 
 
@@ -496,7 +502,9 @@ class _End:
         """
         worked = self.close()
         deadline = time.monotonic() + seconds
-        while (left := not worked or _programs(self.user)) and time.monotonic() < deadline:
+        while (
+            left := not worked or _programs(self.user)
+        ) and time.monotonic() < deadline:
             if not worked:  # somebody ended it before it could
                 with suppress(OSError, RuntimeError):
                     self._start()

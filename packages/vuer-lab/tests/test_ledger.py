@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -21,7 +22,7 @@ from test_open_env import VERIFIER as VERIFIER_THAT_WATCHES
 from vuer_env.vector import SyncVecEnv
 
 from vuer_lab.agents import instruction
-from vuer_lab.bundles import open_env, open_task, task_env
+from vuer_lab.bundles import _remember, open_env, open_task, task_env
 from vuer_lab.cli import main
 from vuer_lab.config import check_seeds, draw_seeds
 from vuer_lab.dash import origin
@@ -251,8 +252,13 @@ class Runs(Tasks):
         rule.write_text(rule.read_text().replace("LIMIT_M = 0.5", "LIMIT_M = 0.95"))
         text = self.cli("verify", out)
         self.assertIn("seed 0: failed  (was passed)  not_held", text)
-        self.assertIn("2 verdicts differ from the run", text)
+        self.assertIn("2 verdicts differ from the run\nverifier.py has changed", text)
         self.assertEqual((out / "ledger/events.jsonl").read_bytes(), before)
+        score = self.folder / "score.py"
+        score.write_text(score.read_text() + "# new\n")
+        self.assertIn(
+            "so the numbers are from the earlier one", self.cli("verify", out)
+        )
 
     @unittest.skipIf(ROOT, "root can open every folder")
     def test_without_root_what_is_beside_the_run_does_not_matter(self):
@@ -528,7 +534,10 @@ class Runs(Tasks):
     def test_a_policy_that_breaks_after_the_last_step(self):
         policy, out = self.root / "lift.py", self.root / "run"
         policy.write_text(LIFT)
-        close, left = PolicyProcess.close, "The policy left programs that cannot be ended"
+        close, left = (
+            PolicyProcess.close,
+            "The policy left programs that cannot be ended",
+        )
 
         def fails(process):
             ran = process._folder is not None
@@ -589,6 +598,338 @@ class Runs(Tasks):
 
 
 @STORED
+class Tested(Tasks):
+    """What the ledger tells about the files that a score depends on."""
+
+    def setUp(self):
+        super().setUp()
+        self.entries, self.bench = self.bundle.entries, self.bundle.entries["bench"]
+        self.env = self.root / "envs/bench/env.py"
+
+    def tested(self, env=None, **options):
+        self.number = getattr(self, "number", 0) + 1
+        out = self.root / f"runs/{self.number}"
+        run_evaluation(env or self.open(), "oracle", [0, 1], out=out, **options)
+        trials = json.loads((out / "ledger/eval.json").read_text())["trials"]
+        self.assertEqual(trials[0]["context"], trials[1]["context"])
+        return trials[0]["context"]["tested"]
+
+    def differ(self, one, two, *keys):
+        self.assertEqual(
+            {key for key in one | two if one.get(key) != two.get(key)}, set(keys)
+        )
+
+    def ref(self, name="lab/room@1"):
+        ref = self.root / ".dreamlake/refs" / name
+        ref.mkdir(parents=True)
+        (ref / "room.xml").write_text("<mujoco/>")
+        return ref
+
+    def publish(self, *also, **index):
+        """Write the index that ``dl bundle pull`` leaves beside the files."""
+        from blake3 import blake3
+
+        def files(folder):
+            for path in sorted(folder.rglob("*")):
+                name = path.relative_to(folder).as_posix()
+                hidden = (
+                    name.startswith((".dreamlake/", "runs/")) or "__pycache__" in name
+                )
+                if path.is_file() and (name in also or not hidden):
+                    known = "blake3:" + blake3(path.read_bytes()).hexdigest()
+                    yield {"path": name, "hash": known}
+
+        refs = self.root.glob(".dreamlake/refs/*/*")
+        index = {
+            "ref": "lab/tasks@3#cube-raise",
+            "rootHash": "blake3:root",
+            "effectiveHash": "blake3:all",
+            "parts": [
+                {"dir": "", "files": list(files(self.root))},
+                *(
+                    {"dir": str(ref.relative_to(self.root)), "files": list(files(ref))}
+                    for ref in refs
+                ),
+            ],
+        } | index
+        path = self.root / ".dreamlake/bundle-index.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(index))
+
+    def test_every_file_that_a_score_depends_on_counts(self):
+        room = self.ref() / "room.xml"
+        answers = self.folder / "answers.txt"
+        answers.write_text("0.9")
+        linked = self.root.parent / f"{self.root.name}-linked"
+        linked.mkdir()
+        self.addCleanup(shutil.rmtree, linked)
+        (linked / "arm.xml").write_text("<mujoco/>")
+        (self.env.parent / "assets").symlink_to(linked)
+        (linked / "back").symlink_to(self.env.parent)
+        (self.env.parent / "same").symlink_to(linked)
+        first = self.tested()
+        self.differ(first, self.tested())
+        self.assertNotIn("bundle", first)
+        self.assertIn("vuer-lab", first["packages"])
+        self.assertEqual(first["task_from"], "tasks/cube-raise")
+        self.assertEqual(first["scoring_from"], "tasks/cube-raise")
+        # Another task, notes, caches and a virtual environment say nothing about this one.
+        (self.root / "tasks/cube-lift/instruction.md").write_text("Something else.")
+        (self.root / "notes.md").write_text("Not used by any entry.")
+        for name in (
+            "__pycache__/env.cpython-312.pyc",
+            "own/pyvenv.cfg",
+            "own/lib/a.py",
+        ):
+            path = self.env.parent / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        self.differ(first, self.tested())
+        (self.env.parent / "same").unlink()
+        self.differ(first, self.tested(), "files")
+        (self.env.parent / "same").symlink_to(linked)
+        for file, keys in (
+            (self.env, ["files"]),
+            (room, ["files"]),
+            (linked / "arm.xml", ["files"]),
+            (answers, ["files", "task_files", "scoring_files"]),
+        ):
+            with self.subTest(file=file.name):
+                before = file.read_text()
+                file.write_text(before + "\n")
+                self.differ(first, self.tested(), *keys)
+                file.write_text(before)
+                self.differ(first, self.tested())
+
+    def test_an_entry_that_uses_the_whole_bundle(self):
+        (self.root / "lib").mkdir()
+        for uses in (["/"], ["*"], ["li**"], None):
+            with self.subTest(uses=uses):
+                self.bench["uses"] = [*(uses or []), "envs/bench/"]
+                if uses is None:  # as DreamLake reads it, no list means everything
+                    del self.bench["uses"]
+                    backend = {
+                        "kind": "backend",
+                        "path": "envs/bench/env.py",
+                        "uses": [],
+                    }
+                    self.entries["sim"] = backend
+                    self.bench |= {"backends": {"sim": "#sim"}, "defaultBackend": "sim"}
+                self.bundle.save()
+                (self.root / "lib/world.py").write_text("SIZE = 1")
+                first = self.tested()
+                self.differ(first, self.tested())  # the runs in the bundle do not count
+                (self.root / "lib/world.py").write_text("SIZE = 2")
+                self.differ(first, self.tested(), "files")
+
+    def test_all_parts_of_a_simulator(self):
+        physics = self.root / "physics/simulation.json"
+        physics.parent.mkdir()
+        physics.write_text("{}")
+        (self.env.parent / "slow.py").write_text(self.env.read_text())
+        for name, file in {"fast": "env.py", "slow": "slow.py"}.items():
+            self.entries[name] = {
+                "kind": "backend",
+                "path": f"envs/bench/{file}",
+                "uses": ["envs/bench/"],
+                "components": {"physics": "#physics"},
+            }
+        self.entries["physics"] = {"kind": "physics", "path": "physics/simulation.json"}
+        self.entries["physics"]["uses"] = ["physics/simulation.json*"]
+        self.bench |= {
+            "backends": {"fast": "#fast", "slow": "#slow"},
+            "defaultBackend": "fast",
+        }
+        self.bundle.save()
+        first = self.tested()
+        with patch.dict(os.environ, {"VUER_ENV_BACKEND": "slow"}):
+            self.differ(first, self.tested(), "files")
+        physics.write_text('{"friction": 0}')
+        self.differ(first, self.tested(), "files")
+
+    def test_which_env_file_runs(self):
+        other = self.root / "envs/other"
+        other.mkdir()
+        (other / "env.py").write_text(self.env.read_text())
+        found = []
+        for uses in (["envs/bench/", "envs/other/"], ["envs/other/", "envs/bench/"]):
+            self.bench["uses"] = uses
+            self.bundle.save()
+            found.append(self.tested())
+        self.differ(*found, "files")
+
+    def test_a_task_or_scoring_from_elsewhere(self):
+        self.publish()
+        own = self.tested()
+        self.differ(own, self.tested(open_env(self.root, task="cube_raise")))
+        other = self.root.parent / f"{self.root.name}-other"
+        shutil.copytree(self.folder, other)
+        self.addCleanup(shutil.rmtree, other)
+        given = self.tested(self.open(scoring=other))
+        self.differ(own, given, "scoring_from")  # the same rule, from another place
+        self.assertEqual(given["scoring_from"], "elsewhere")
+        (other / "limits.json").write_text("{}")
+        text = self.cli("verify", self.root / f"runs/{self.number}", "--scoring", other)
+        self.assertIn("A file beside verifier.py has changed since the run", text)
+        (other / "instruction.md").write_text("Raise it twice.")
+        task = load_task(other, scoring=self.folder)
+        env = open_env(self.root, task="cube_raise", tasks={"cube_raise": task})
+        self.addCleanup(env.close)
+        self.differ(own, self.tested(env), "task_from", "task_files")
+
+    def test_what_the_caller_gives(self):
+        weights = self.root / "weights.txt"
+        found = []
+        for text, steps in (("1", None), ("2", None), ("2", 7)):
+            weights.write_text(text)
+            policy = PolicyProcess("nop", inputs={"model": weights})
+            out = self.root / f"given/{len(found)}"
+            run_evaluation(self.open(), policy, [0], out=out, max_steps=steps)
+            trial = json.loads((out / "ledger/eval.json").read_text())["trials"][0]
+            found.append(trial["context"]["tested"])
+        self.differ(found[0], found[1], "inputs")
+        self.differ(found[1], found[2], "max_steps")
+
+    def test_the_published_version_and_what_differs_from_it(self):
+        room = self.ref() / "room.xml"
+        cache = self.env.parent / "__pycache__/env.cpython-312.pyc"
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text("as published")
+        self.publish("envs/bench/__pycache__/env.cpython-312.pyc")
+        cache.write_text("written by another Python")
+        self.ref("lab/sofa@2")  # left by the pull of another entry
+        found = self.tested()
+        self.assertEqual(found["bundle"], "lab/tasks@3#cube-raise")
+        self.assertEqual(found["bundle_hash"], "blake3:all")
+        self.assertEqual(found["bundle_changed"], [])
+        self.assertEqual(found["bundle_unchecked"], ["lab/sofa@2"])
+        self.env.write_text(self.env.read_text() + "\n")
+        room.write_text("<other/>")
+        (self.folder / os.fsdecode(b"caf\xe9.txt")).write_text("")
+        (self.folder / "figures/fail.png").unlink()
+        shutil.copy(self.root / "bundles.json", self.root / "bundle.json")
+        changed = [
+            ".dreamlake/refs/lab/room@1/room.xml",
+            "envs/bench/env.py",
+            "tasks/cube-raise/caf\\xe9.txt",
+            "tasks/cube-raise/figures/fail.png",
+        ]
+        self.assertEqual(self.tested()["bundle_changed"], changed)
+        for number in range(30):
+            (self.folder / f"extra-{number:02}.txt").write_text("")
+        names = self.tested()["bundle_changed"]
+        self.assertEqual((len(names), names[-1]), (21, "and 14 more"))
+
+    def test_a_whole_bundle_without_the_ones_it_needs(self):
+        self.publish()  # its index lists no other bundle
+        room = self.ref() / "room.xml"
+        first = self.tested()
+        self.assertEqual(first["bundle_unchecked"], ["lab/room@1"])
+        room.write_text("<other/>")
+        self.differ(first, self.tested(), "files")
+
+    def test_folders_that_link_each_other(self):
+        for name in "abcdefghij":
+            (self.env.parent / name).mkdir()
+            (self.env.parent / name / "file").write_text(name)
+            for other in "abcdefghij".replace(name, ""):
+                (self.env.parent / name / other).symlink_to(self.env.parent / other)
+        first, began = self.tested(), time.monotonic()
+        self.differ(first, self.tested())
+        self.assertLess(time.monotonic() - began, 5)
+        (self.env.parent / "j/file").write_text("changed")
+        self.differ(first, self.tested(), "files")
+
+    def test_a_run_in_a_folder_that_the_task_uses(self):
+        run_evaluation(self.open(), "nop", [0], out=self.env.parent)
+        first = self.tested()
+        self.env.write_text(self.env.read_text() + "\n")
+        self.differ(first, self.tested(), "files")
+
+    def test_a_verifier_that_is_an_object(self):
+        class Always:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def validate(self, scene):
+                pass
+
+            reset = validate
+
+            def check(self, scene):
+                return self.answer
+
+        folder = self.root / "tasks/cube-lift"
+        provider, verifier = load_task(folder)
+        pinned = self.root / "pinned.py"
+        pinned.write_text(
+            "from vuer_lab.tasks.scoring import Scoring as Base\n\n\n"
+            "class Verifier:\n    validate = reset = check = Base.validate\n"
+        )
+        for judge, place in (
+            (verifier, "tasks/cube-lift/tests/verifier.py"),
+            (load_task(folder, verifier=pinned)[1], "pinned.py"),
+            (Always(True), "given"),
+        ):
+            env = open_env(
+                self.root, task="cube_lift", tasks={"cube_lift": (provider, judge)}
+            )
+            self.addCleanup(env.close)
+            out = self.root / f"pair/{place}"
+            run_evaluation(env, "nop", [0], out=out, max_steps=np.int64(4))
+            trial = json.loads((out / "ledger/eval.json").read_text())["trials"][0]
+            found = trial["context"]["tested"]
+            self.assertEqual(found["scoring_from"], place)
+            self.assertEqual("scoring_files" in found, place != "given")
+
+    def test_a_manifest_that_was_added(self):
+        manifest = self.root / "bundles.json"
+        manifest.rename(self.root / "bundle.json")
+        self.publish()
+        self.assertEqual(self.tested()["bundle_changed"], [])
+        shutil.copy(self.root / "bundle.json", manifest)
+        self.assertEqual(self.tested()["bundle_changed"], ["bundles.json"])
+
+    def test_an_index_that_does_not_tell(self):
+        self.publish(lazy=True)
+        (self.folder / "figures/fail.png").unlink()  # it may never have been fetched
+        self.assertEqual(self.tested()["bundle_changed"], [])
+        self.publish(entry="cube-lift")
+        self.assertNotIn("bundle", self.tested())
+        self.publish(ref=None, rootHash=None, effectiveHash=None)
+        self.assertEqual(self.tested()["bundle_changed"], [])
+
+    def test_without_blake3(self):
+        self.publish()
+        out = self.root / "run"
+        with patch.dict(sys.modules, {"blake3": None}):
+            self.assertIsNone(self.tested()["bundle_changed"])
+            self.cli("evaluate", "oracle", "--episodes", 1, "--out", out)
+            text = self.cli("verify", out)
+        self.assertNotIn("changed", text)
+
+    @unittest.skipIf(ROOT, "root can open every file")
+    def test_what_nobody_can_open(self):
+        for name in ("closed.txt", "closed"):
+            path = self.env.parent / name
+            path.mkdir() if name == "closed" else path.write_text("")
+            path.chmod(0o000)
+            self.addCleanup(path.chmod, 0o700)
+        first = self.tested()
+        self.differ(first, self.tested())
+
+    def test_an_env_that_takes_no_note(self):
+        class Slots:
+            __slots__ = ()
+
+        for own in (
+            Slots(),
+            type("Own", (), {"_checkout": property(lambda self: 1)})(),
+        ):
+            self.assertIs(_remember(own, self.root, None, None, self.env), own)
+
+
+@STORED
 class Starts(Tasks):
     """Where the starts of a run are from, and why that matters."""
 
@@ -606,7 +947,9 @@ class Starts(Tasks):
         score = self.folder / "score.py"
         line = '        ledger.metric("error_m", abs(height - scene.goal))\n'
         score.write_text(score.read_text() + line)
-        rule = VERIFIER.replace('ledger["height_m"] > LIMIT_M', 'ledger["error_m"] < 0.01')
+        rule = VERIFIER.replace(
+            'ledger["height_m"] > LIMIT_M', 'ledger["error_m"] < 0.01'
+        )
         (self.folder / "verifier.py").write_text(rule)
 
     def by_heart(self, seeds):
@@ -710,7 +1053,9 @@ class Closed(Tasks):
         self.runs()
         # What is not of the bundle may belong to the system, so there is no command.
         (self.folder / "manual.txt").symlink_to("/etc/passwd")
-        text = self.refuses("could read /etc/passwd, ", "Put a copy in place of the link")
+        text = self.refuses(
+            "could read /etc/passwd, ", "Put a copy in place of the link"
+        )
         self.assertNotIn("chmod", text)
 
     def test_an_instruction_with_an_odd_link(self):
@@ -731,7 +1076,9 @@ class Closed(Tasks):
         self.folder.chmod(0o755)
         rule = self.folder / "verifier.py"
         rule.chmod(0o622)
-        self.refuses(f"could replace {rule}", f"write to {rule}. ", f"chmod go-w {rule}")
+        self.refuses(
+            f"could replace {rule}", f"write to {rule}. ", f"chmod go-w {rule}"
+        )
         self.folder.chmod(0o000)
         (self.root / "tasks").chmod(0o777)
         self.refuses("could replace", f"chmod go-w {self.root / 'tasks'}")
@@ -772,7 +1119,9 @@ class Closed(Tasks):
             pinned.chmod(mode)
             env = open_env(self.root, task="cube_lift", tasks={"cube_lift": task})
             self.addCleanup(env.close)
-            opens = self.assertRaisesRegex(ValueError, f"could read {pinned}.* go= {pinned}$")
+            opens = self.assertRaisesRegex(
+                ValueError, f"could read {pinned}.* go= {pinned}$"
+            )
             with opens if mode == 0o644 else contextlib.nullcontext():
                 evaluate_episodes(env, self.policy, [0])
 

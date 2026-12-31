@@ -491,10 +491,28 @@ makes belongs to root. After a hard kill the results stay with root. If the simu
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
 
+**What was tested** is stored with every start, in its `context`: the name and the digest of the
+policy file, of `score.py` and of `verifier.py`, and under `tested`
+
+| Value | Meaning |
+|---|---|
+| `files` | One digest over everything the task and its env use, as `uses` in the manifest says, with other bundles, the entries themselves and the `env.py` that ran |
+| `task_files`, `scoring_files` | The digest of the task's folder, and of the folder with `score.py` and `verifier.py` |
+| `task_from`, `scoring_from` | Where in the bundle these are, or `elsewhere`, or `given` for code that was passed as an object |
+| `bundle`, `bundle_hash` | The published version that was pulled with `dl bundle pull`, if there is one |
+| `bundle_changed` | The files that are not as published, with the added and the missing ones. `[]` if all are, `null` if it could not be checked |
+| `bundle_unchecked` | Other bundles in `.dreamlake/refs` that this version does not list. They count in `files` |
+| `inputs`, `max_steps` | The digests of the files given with `--input`, and the step limit |
+| `packages` | The versions of `vuer-lab`, `vuer-env` and `mujoco` |
+
+Two runs with the same values used the same files. Caches, runs and virtual environments in the
+bundle do not count. A policy on another machine is only known by its address.
+
 **Which starts?** `evaluate` uses the seeds 0 to 19, or as many from 0 up as `--episodes` says,
-or the ones you name with `--seed` or `--seeds`. The same starts make two runs easy to compare, and they are for practice:
-whoever has the environment can look at them, and a policy can know them by heart. For a score
-that says how a policy does on starts it has never seen, draw new ones for each run:
+or the ones you name with `--seed` or `--seeds`. The same starts make two runs easy to compare,
+and they are for practice: whoever has the environment can look at them, and a policy can know
+them by heart. For a score that says how a policy does on starts it has never seen, draw new
+ones for each run:
 
 ```python
 from vuer_lab.bundles import open_env
@@ -543,7 +561,8 @@ also stores its origin as parameters: the DreamLake run, the repository, the com
 GitHub run.
 
 **Judge a finished run again** after you change `verifier.py`. This takes no simulation and
-changes no file. It says which verdicts differ from the run.
+changes no file. It says which verdicts differ from the run, and whether `score.py`,
+`verifier.py` or a file beside them has changed since.
 
 ```sh
 vuer-lab --bundle . --task cube-lift verify runs/1

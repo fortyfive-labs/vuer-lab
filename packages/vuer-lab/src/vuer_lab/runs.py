@@ -20,6 +20,7 @@ from .episodes import run_seed
 from .policy_process import PolicyProcess, _is_root
 from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
+from .tested import describe_files, digest
 
 REWARD_FILE = "reward.txt"
 STARTS = ("practice", "given", "drawn")
@@ -202,9 +203,13 @@ def run_evaluation(
     context |= _describe(env, policy)
     if dash and out is None:
         raise ValueError("--dash needs --out: the ledger keeps the address of each run")
+    steps = max_steps or host.cfg.scene.episode_steps
     save_curves = dash_episodes(dash, name, len(seeds)) if dash else None
     refuse_open_files(env, policy, out)
-    record = None if out is None else _Record(out, name, seeds, context)
+    record = None
+    if out is not None:
+        context["tested"] = describe_files(host, policy, steps)
+        record = _Record(out, name, seeds, context)
     results, stopped = [], None
     try:
         for seed in seeds:
@@ -213,9 +218,7 @@ def run_evaluation(
                 trial.start()
             if host.scoring:
                 host.scoring.trial = trial
-            result = run_seed(
-                env, policy, seed, max_steps or host.cfg.scene.episode_steps
-            )
+            result = run_seed(env, policy, seed, steps)
             if "verdict" not in result:
                 result |= _outcome(result)
             if save_curves and host.scoring:
@@ -295,6 +298,23 @@ def verify_run(out, verify, task: str | None = None) -> list[dict]:
                 }
             )
     return results
+
+
+def changed_scoring(out, folder) -> list[str]:
+    """What has changed in the folder with the scoring code since the run, in words."""
+    created = next(_events(Path(out) / LEDGER / "events.jsonl"))
+    then, folder = created["snapshot"]["trials"][0]["context"], Path(folder)
+    changed = []
+    if then.get("score") != _digest(folder / SCORE):
+        changed.append(
+            f"{SCORE} has changed since the run, so the numbers are from the earlier one"
+        )
+    if then.get("verifier") != _digest(folder / VERIFIER):
+        changed.append(f"{VERIFIER} has changed since the run")
+    known = then.get("tested", {}).get("scoring_files")
+    if not changed and known is not None and known != digest(folder):
+        changed.append(f"A file beside {VERIFIER} has changed since the run")
+    return changed
 
 
 def upload(out, source: str) -> str:
