@@ -214,25 +214,29 @@ class PolicyProcess:
         how = f"signal {-code}" if code < 0 else f"exit code {code}"
         return f"The policy's process ended with {how}" + (f"\n{said}" if said else "")
 
-    def can_open(self, files):
-        """The first of these files that the policy could read, or ``None``.
+    def can_reach(self, files) -> list[tuple[str, Path, Path]]:
+        """Which of these files the policy could read or replace, and by which path.
 
-        A process tries it as the policy's user. Without root the policy is the same user
-        as the scorer, so nothing is out of its reach, and this gives ``None``.
+        A process tries it as the policy's user. ``"read"`` names the file itself,
+        ``"owns"`` what the user owns of it, and ``"replace"`` the folder that the user
+        may write to. Without root the policy is the same user as the scorer, so this is
+        for a scorer that is root on Linux.
         """
-        files = {os.fsencode(file): file for file in files}
-        if not (files and _is_root()):
-            return None
+        names = {os.fsencode(file): file for file in files}
         try:
             tried = subprocess.run(
-                [sys.executable, "-I", "-S", "-c", _OPEN], cwd="/", input=b"\0".join(files),
+                [sys.executable, "-I", "-S", "-c", _REACH], cwd="/", input=b"\0".join(names),
                 capture_output=True, user=self.user, group=self.user, extra_groups=[],
             )  # fmt: skip
         except OSError as error:
             raise RuntimeError(self._cannot_start(error)) from error
         if tried.returncode:
             raise RuntimeError(self._cannot_start(tried.stderr.decode(errors="replace")))
-        return files.get(tried.stdout)
+        words = tried.stdout.split(b"\0")[:-1]
+        return [
+            (how.decode(), names[file], Path(os.fsdecode(place)))
+            for how, file, place in zip(*[iter(words)] * 3, strict=True)
+        ]
 
     def kill(self):
         """End the policy's process while another thread waits for its answer."""
@@ -312,29 +316,39 @@ def _programs(user):
     return found
 
 
-_OPEN = """
+_REACH = """
 import os, sys
-seen = set()
+known = {}
 
-def owns(path):  # and so it can open it, whatever the rights say now
-    while path not in seen and len(path) > 1:
-        seen.add(path)
-        try:
-            if os.stat(path).st_uid == os.getuid():
-                return True
-        except OSError:
-            pass
+def holds(path):  # whoever owns a folder can open it, whatever its rights say now
+    try:
+        about = os.stat(path)
+    except OSError:
+        return b""
+    if about.st_uid == os.getuid():
+        return b"owns"
+    sticky = about.st_mode & 0o1000  # then only the owner of a file may move it
+    writes = os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
+    return b"replace" if writes and not sticky else b""
+
+def reach(file):
+    try:
+        os.close(os.open(file, os.O_RDONLY | os.O_NONBLOCK))
+        return b"read", file
+    except OSError:
+        pass
+    path = file
+    while len(path) > 1:
+        if path not in known:
+            known[path] = holds(path)
+        if known[path]:
+            return known[path], path
         path = os.path.dirname(path)
 
-def opens(path):
-    try:
-        os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
-        return True
-    except OSError:
-        return owns(path)
-
-files = sys.stdin.buffer.read().split(b"\\0")
-sys.stdout.buffer.write(next(filter(opens, files), b""))
+for file in filter(None, sys.stdin.buffer.read().split(b"\\0")):
+    if found := reach(file):
+        how, place = found
+        sys.stdout.buffer.write(how + b"\\0" + file + b"\\0" + place + b"\\0")
 """
 
 

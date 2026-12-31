@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import uuid4
@@ -16,7 +17,7 @@ from .closed import refuse_open_files
 from .config import check_seeds
 from .dash import dash_episodes
 from .episodes import run_seed
-from .policy_process import PolicyProcess
+from .policy_process import PolicyProcess, _is_root
 from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
 
@@ -64,7 +65,7 @@ class _Record:
             from dreamlake_eval import Recorder
         except ImportError as error:
             raise ValueError("Storing a run needs vuer-lab[eval]") from error
-        out = Path(out)
+        out = Path(os.path.realpath(out))
         self.reward, self.folder = out / REWARD_FILE, out / LEDGER
         if self.folder.exists() or self.reward.exists():
             raise FileExistsError(f"{out} already holds a run. Choose a new folder")
@@ -88,11 +89,11 @@ class _Record:
             "source": {"provider": "local"},
         }
         self.suite, self.id = suite, str(uuid4())
-        folders = [folder.absolute() for folder in (out, *out.parents)]
-        self.made = [folder for folder in folders if not folder.exists()]
+        folders = (out, *out.parents)
+        self.ours = [folder for folder in folders if not folder.exists()]
         self.owner = next(folder for folder in folders if folder.exists()).stat()
         out.mkdir(parents=True, exist_ok=True)
-        if self.made or os.geteuid() == 0:
+        if self.ours:
             out.chmod(0o700)  # it would tell the next policy about its starts
         self.recorder = Recorder(
             suite, self.folder, run_id=self.id, attempt_id="attempt-1"
@@ -120,11 +121,19 @@ class _Record:
             self.reward.write_text(f"{rate}\n")
         else:
             self.reward.unlink()  # nothing was measured, which is not a 0
-        if os.geteuid() == 0:
-            out = self.folder.parent
-            for path in (*out.rglob("*"), out, *self.made):
-                owner = self.owner.st_uid, self.owner.st_gid
-                os.chown(path, *owner, follow_symlinks=False)
+        if _is_root():
+            self._hand_over()
+
+    def _hand_over(self):
+        names = ("aggregate.json", "cicd.json", ".dreamrc")
+        out, wrote = self.folder.parent, [self.folder, self.reward]
+        wrote += [out / name for name in (*names, *self.views)]
+        inside = [file for path in wrote if path.is_dir() for file in path.iterdir()]
+        try:
+            for path in (*inside, *filter(Path.exists, wrote), *self.ours):
+                os.chown(path, self.owner.st_uid, self.owner.st_gid)
+        except OSError as error:  # as on some network folders
+            warnings.warn(f"The results stay with root: {error}", stacklevel=4)
 
     def show(self):
         """Write the report and the heatmaps that DreamLake's Evaluations and Sources read."""
@@ -137,7 +146,10 @@ class _Record:
             for name in (trial["attempt"] or {}).get("metrics", ())
         }
         plan = manifest(report["runId"], {report["jobId"]: self.suite})
-        write_aggregate(plan, [self.folder / "eval.json"], out, metrics=sorted(metrics))
+        made = write_aggregate(
+            plan, [self.folder / "eval.json"], out, metrics=sorted(metrics)
+        )
+        self.views = [view["directory"] for view in made["views"]]
 
 
 def pass_rate(verdicts) -> float | None:
