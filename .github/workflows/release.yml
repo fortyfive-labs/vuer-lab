@@ -60,6 +60,7 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          overwrite: true # when a failed run is started again
       # With vuer-env from PyPI, as users get it, and not from this checkout.
       - name: The installed package works, first without PyTorch
         run: |
