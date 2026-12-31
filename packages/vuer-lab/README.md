@@ -579,6 +579,19 @@ vuer-lab --bundle . --task cube-lift evaluate wss://HOST:8768 --out runs/1
 **The text of the task.** A policy whose `Policy` has an argument `instruction` gets the text of
 `instruction.md`, here and on one machine.
 
+**Variables.** Write a limit as `{{box_moved}}` in `instruction.md` and `verifier.md`, and give its
+value once, in `verifier.py`:
+
+```python
+BOX_MOVED_M = 0.03
+VARIABLES = {"box_moved": f"{100 * BOX_MOVED_M:g} cm"}
+```
+
+A policy and a handout get the instruction with the values filled in. A variable without a value is
+an error. In a test, `vuer_env.task_card.read(folder)` returns both texts filled in, and also fails
+if neither text mentions a value of `VARIABLES`. `vuer_env.environment_card` has the other card: how to
+run and control an environment, in fixed fields.
+
 **Let a coding agent write the policy.** `handout` makes the folder that it may see:
 
 ```sh
