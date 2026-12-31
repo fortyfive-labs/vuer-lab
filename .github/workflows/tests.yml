@@ -88,6 +88,14 @@ jobs:
       - run: uv build --wheel --out-dir dist packages/vuer-lab
       - run: uv venv --python 3.11
       - run: uv pip install dist/*.whl
+      - name: Evaluate policies without PyTorch
+        run: |
+          uv pip install "$(ls dist/vuer_lab-*.whl)[eval,record]" mujoco pytest
+          .venv/bin/python -I -c 'from importlib.util import find_spec; assert not find_spec("torch")'
+          cd packages/vuer-lab/tests
+          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,open_env,policy_process,agents}.py \
+            test_{remote_policy,serve_task,task_providers,task_recording,record}.py
+      - run: uv pip install "$(ls dist/vuer_lab-*.whl)[train]"
       # -I ignores the checkout, so modules come from the installed wheels. Look
       # them up without importing: some may need an optional extra.
       - name: Find every module of the source tree
@@ -104,14 +112,6 @@ jobs:
           print(len(sys.argv) - 1, "modules, missing:", missing)
           sys.exit(bool(missing) or len(sys.argv) == 1)
           '
-      - name: Evaluate policies without PyTorch
-        run: |
-          uv pip install "$(ls dist/vuer_lab-*.whl)[eval,record]" mujoco pytest
-          .venv/bin/python -I -c 'from importlib.util import find_spec; assert not find_spec("torch")'
-          cd packages/vuer-lab/tests
-          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,open_env,policy_process,agents}.py \
-            test_{remote_policy,serve_task,task_providers,task_recording,record}.py
       - name: Import what the README's rollout example uses
         run: |
-          uv pip install "$(ls dist/vuer_lab-*.whl)[train]"
           .venv/bin/python -I -c 'import runpy; runpy.run_path("packages/vuer-lab/examples/rollout.py")'
