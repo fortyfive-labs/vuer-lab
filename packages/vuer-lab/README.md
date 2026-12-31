@@ -483,8 +483,11 @@ except on a DreamLake machine.
 - `ledger/`, every number of every step
 - `aggregate.json` and the heatmaps that DreamLake shows
 
-The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) record. While
-policies run, only your user can open it. Afterwards everybody can. If the simulation
+The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) record. Only its
+owner can open what the run wrote, also afterwards, because it would tell the next policy
+about its starts. When the scorer is root in a container, the results go to whoever owns the
+folder they are stored in. Make that folder yourself before you mount it: one that Docker
+makes belongs to root. After a hard kill the results stay with root. If the simulation
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
 
@@ -677,9 +680,14 @@ memory, and a warning says so. Windows is not supported.
 
 This is what you still have to take care of:
 
-- **Files.** The policy can read every file that is open to all users. Make the folders
-  of the tests, the solutions and the score accessible to root only. That is the whole
-  bundle, and runs that you tested before.
+- **Files.** The policy can read every file that is open to all users. Give the bundle to root
+  only, with `chmod -R go= FOLDER`, or only its `tasks` and `.git` if Python is in it. If the
+  bundle is mounted read-only, copy it to a folder of root first. `evaluate` checks this
+  before the first episode. It does not start while the policy could read or replace a file of
+  the task, except `instruction.md` and what that links, the code that scores it, the Git
+  repository these are in, or a run in the folder that `--out` is in. It also refuses an
+  `--out` that everybody may write to. The message says what to change. It cannot know about
+  other copies, or about secrets of your own.
 - **The command line.** It can read the arguments the scorer was started with, so keep
   seeds and secrets out of them.
 - **Network.** It can use the container's network. Start the container without one.

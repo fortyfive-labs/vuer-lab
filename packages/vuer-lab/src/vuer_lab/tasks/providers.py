@@ -51,6 +51,8 @@ class TaskProvider:
     factory: Callable[[], Task]
     # The task's folder, when it has one. Its oracles/ are for the oracle agent only.
     folder: Path | None = None
+    # The file with its verifier, when that is kept elsewhere.
+    verifier: Path | None = None
 
     def __post_init__(self):
         if not isinstance(self.requires, frozenset) or not all(

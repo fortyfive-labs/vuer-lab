@@ -10,6 +10,7 @@ import torch
 from vuer_env.spaces import from_wire
 
 from .agents import policy_for, solutions
+from .closed import refuse_open_files
 from .config import DEFAULT_EPISODE_STEPS, check_seeds
 from .policy import action_to_env, observation_groups, policy_observation
 from .policy_process import PolicyError, PolicyProcess
@@ -130,13 +131,17 @@ def evaluate_episodes(
 
     Pass a policy file, ``"nop"``, ``"oracle"`` or a ``PolicyProcess`` as ``act`` to
     keep the policy apart from the environment. It then sees only the ``actor`` (or
-    ``policy``) group of the observation.
+    ``policy``) group of the observation. As root, this refuses to start while the policy
+    could open the files that tell how it is judged.
     """
     seeds = check_seeds("seeds", seeds)
     if not seeds:
         raise ValueError("Specify at least one evaluation seed")
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("The episode step cap must be a positive integer")
+    if isinstance(act, (str, Path)):
+        act = PolicyProcess(act)
+    refuse_open_files(env, act)
     results = [run_seed(env, act, seed, max_steps) for seed in seeds]
     return {
         "seeds": list(seeds),
