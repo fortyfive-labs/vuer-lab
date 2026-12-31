@@ -483,22 +483,49 @@ except on a DreamLake machine.
 - `ledger/`, every number of every step
 - `aggregate.json` and the heatmaps that DreamLake shows
 
-The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) record. While
-policies run, only your user can open it. Afterwards everybody can. If the simulation
+The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) record. Only its
+owner can open what the run wrote, also afterwards, because it would tell the next policy
+about its starts. When the scorer is root in a container, the results go to whoever owns the
+folder they are stored in. Make that folder yourself before you mount it: one that Docker
+makes belongs to root. If the simulation
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
 
-**What was tested** is stored with every start, as its `context`. Two runs with the same values
-were tested with the same files.
+**What was tested** is stored with every start, in its `context`: the name and the digest of the
+policy file, of `score.py` and of `verifier.py`, and under `tested`
 
 | Value | Meaning |
 |---|---|
-| `policy_file`, `policy` | The name and the digest of the policy file |
-| `score`, `verifier`, `scoring_files` | The digests of `score.py` and `verifier.py`, and one over all files in their folder |
-| `bundle_files` | One digest over every file that the task and its env use, also in other bundles |
-| `bundle`, `bundle_hash` | The published version that the files came from, if they did |
-| `bundle_changed` | The files that are not as published, with the added and the missing ones. `[]` if all are |
+| `files` | One digest over everything the task and its env use, as `uses` in the manifest says, with other bundles, the entries themselves and the `env.py` that ran |
+| `task_files`, `scoring_files` | The digest of the task's folder, and of the folder with `score.py` and `verifier.py` |
+| `task_from`, `scoring_from` | Where in the bundle these are, or `elsewhere` |
+| `bundle`, `bundle_hash` | The published version that was pulled with `dl bundle pull`, if there is one |
+| `bundle_changed` | The files that are not as published, with the added and the missing ones. `[]` if all are, `null` if it could not be checked |
+| `inputs`, `max_steps` | The digests of the files given with `--input`, and the step limit |
 | `packages` | The versions of `vuer-lab`, `vuer-env` and `mujoco` |
+
+Two runs with the same values used the same files. Caches, runs and virtual environments in the
+bundle do not count. A policy on another machine is only known by its address.
+
+**Which starts?** `evaluate` uses the seeds 0 to 19, or as many from 0 up as `--episodes` says,
+or the ones you name with `--seed` or `--seeds`. The same starts make two runs easy to compare,
+and they are for practice: whoever has the environment can look at them, and a policy can know
+them by heart. For a score that says how a policy does on starts it has never seen, draw new
+ones for each run:
+
+```python
+from vuer_lab.bundles import open_env
+from vuer_lab.config import draw_seeds
+from vuer_lab.runs import run_evaluation
+
+with open_env("yam-tasks", task="cube_lift") as env:
+    run_evaluation(
+        env, "policy.py", draw_seeds(20), starts="drawn", name="cube-lift", out="runs/2"
+    )
+```
+
+The ledger keeps the seed of every start, so you can run it again, and as `starts` where the seeds
+are from: `practice` (from 0 up), `given` (`--seed` or `--seeds`) or `drawn`.
 
 **Show it in DreamLake, from your own computer.** This makes the private Source if there is
 none. It needs the `dl` command and a login.
@@ -675,9 +702,12 @@ memory, and a warning says so. Windows is not supported.
 
 This is what you still have to take care of:
 
-- **Files.** The policy can read every file that is open to all users. Make the folders
-  of the tests, the solutions and the score accessible to root only. That is the whole
-  bundle, and runs that you tested before.
+- **Files.** The policy can read every file that is open to all users. Give the bundle to
+  root only, with `chmod -R go= FOLDER`. If the bundle is mounted read-only, copy it to a
+  folder of root first. `evaluate` checks this before the first episode. It does not start
+  while the policy could read or replace a file of the task, except `instruction.md` and what
+  that links, the code that scores it, or a run in the folder that `--out` is in. The message
+  says what to change. It cannot know about other copies, or about secrets of your own.
 - **The command line.** It can read the arguments the scorer was started with, so keep
   seeds and secrets out of them.
 - **Network.** It can use the container's network. Start the container without one.

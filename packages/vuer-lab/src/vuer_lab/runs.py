@@ -5,21 +5,25 @@ import json
 import os
 import shutil
 import subprocess
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import uuid4
 
 from .agents import is_agent, solution
 from .bundles import _task_id
+from .closed import RUN as LEDGER
+from .closed import refuse_open_files
 from .config import check_seeds
 from .dash import dash_episodes
 from .episodes import run_seed
-from .policy_process import PolicyProcess
+from .policy_process import PolicyProcess, _is_root
 from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
-from .tested import describe_files, files_digest
+from .tested import describe_files, digest
 
-LEDGER, REWARD_FILE = "ledger", "reward.txt"
+REWARD_FILE = "reward.txt"
+STARTS = ("practice", "given", "drawn")
 
 
 def _digest(path):
@@ -63,7 +67,7 @@ class _Record:
             from dreamlake_eval import Recorder
         except ImportError as error:
             raise ValueError("Storing a run needs vuer-lab[eval]") from error
-        out = Path(out)
+        out = Path(os.path.realpath(out))
         self.reward, self.folder = out / REWARD_FILE, out / LEDGER
         if self.folder.exists() or self.reward.exists():
             raise FileExistsError(f"{out} already holds a run. Choose a new folder")
@@ -87,40 +91,54 @@ class _Record:
             "source": {"provider": "local"},
         }
         self.suite, self.id = suite, str(uuid4())
-        made = not out.exists()
+        folders = (out, *out.parents)
+        self.ours = [folder for folder in folders if not folder.exists()]
+        self.owner = next(folder for folder in folders if folder.exists()).stat()
         out.mkdir(parents=True, exist_ok=True)
-        if made or os.geteuid() == 0:
-            out.chmod(0o755)  # others may read it, but only this user may write
+        if self.ours:
+            out.chmod(0o700)  # it would tell the next policy about its starts
         self.recorder = Recorder(
             suite, self.folder, run_id=self.id, attempt_id="attempt-1"
         )
-        self.folder.chmod(0o700)  # a policy must not read its score while it runs
+        self.folder.chmod(0o700)
+        (self.folder / "events.jsonl").chmod(0o600)
+        self.reward.touch(0o600)
         self.reward.write_text("0\n")  # stands if a policy manages to end this process
         self.show()  # DreamLake finds the folder by cicd.json, also if this process is killed
 
     def close(self, verdicts, stopped=None):
-        """Every policy has ended, so everybody may read the ledger now."""
+        """Every policy has ended. Only the owner of the folder can open the results.
+
+        A scorer that is root in a container gives them to whoever owns the place that
+        it wrote them to, such as you outside of the container.
+        """
         if stopped is None:
             self.recorder.finish()
         else:
             told = isinstance(stopped, (KeyboardInterrupt, SystemExit))
             self.recorder.finish(exit_code=2, interrupted=told)
-        self.folder.chmod(0o755)
-        for file in self.folder.iterdir():
-            file.chmod(0o644)
-        self.show(everybody=True)
+        self.show()
         rate = pass_rate(verdicts)
         if stopped is None and rate is not None:
             self.reward.write_text(f"{rate}\n")
-            self.reward.chmod(0o644)
         else:
             self.reward.unlink()  # nothing was measured, which is not a 0
+        if _is_root():
+            self._hand_over()
 
-    def show(self, everybody=False):
-        """Write the report and the heatmaps that DreamLake's Evaluations and Sources read.
+    def _hand_over(self):
+        names = ("aggregate.json", "cicd.json", ".dreamrc")
+        out, wrote = self.folder.parent, [self.folder, self.reward]
+        wrote += [out / name for name in (*names, *self.views)]
+        inside = [file for path in wrote if path.is_dir() for file in path.iterdir()]
+        try:
+            for path in (*inside, *filter(Path.exists, wrote), *self.ours):
+                os.chown(path, self.owner.st_uid, self.owner.st_gid)
+        except OSError as error:  # as on some network folders
+            warnings.warn(f"The results stay with root: {error}", stacklevel=4)
 
-        Only this user can read them until ``everybody`` may.
-        """
+    def show(self):
+        """Write the report and the heatmaps that DreamLake's Evaluations and Sources read."""
         from dreamlake_eval import manifest, write_aggregate
 
         out, report = self.folder.parent, self.recorder.snapshot()
@@ -133,14 +151,7 @@ class _Record:
         made = write_aggregate(
             plan, [self.folder / "eval.json"], out, metrics=sorted(metrics)
         )
-        if not everybody:
-            return
-        for name in ("aggregate.json", "cicd.json", ".dreamrc"):
-            (out / name).chmod(0o644)
-        for view in made["views"]:
-            (out / view["directory"]).chmod(0o755)
-            for file in (out / view["directory"]).iterdir():
-                file.chmod(0o644)
+        self.views = [view["directory"] for view in made["views"]]
 
 
 def pass_rate(verdicts) -> float | None:
@@ -157,6 +168,7 @@ def run_evaluation(
     out=None,
     dash: str | None = None,
     context: Mapping | None = None,
+    starts: str = "given",
     max_steps: int | None = None,
     name: str | None = None,
     say=lambda result: None,
@@ -169,21 +181,34 @@ def run_evaluation(
     the ledger keeps its address. ``context`` is stored with every trial, for example the exact versions
     of the task and the environment. ``name`` is what the task is called there, instead
     of its ID. ``say`` is called with each result.
+
+    ``starts`` is stored as you give it and says where the seeds are from: ``"practice"``
+    for the ones that everybody uses, 0 and up, ``"drawn"`` for ``draw_seeds``, and
+    otherwise ``"given"``. A policy can know the starts of practice by heart.
+
+    As root, this refuses to start while the policy could open the files that tell how it
+    is judged, or an earlier run beside ``out``.
     """
     host = getattr(env, "unwrapped", env)
     seeds = check_seeds("seeds", seeds)
     if not seeds:
         raise ValueError("Specify at least one start")
+    if starts not in STARTS:
+        raise ValueError(f"starts is one of {', '.join(STARTS)}, not {starts!r}")
     if not isinstance(policy, (PolicyProcess, RemotePolicy)):
         policy = PolicyProcess(policy)
     name = name or host.task_id
-    context = {**(context or {}), "task": name, **_describe(env, policy)}
+    context = {**(context or {}), "task": name, "starts": starts}
+    context |= _describe(env, policy)
     if dash and out is None:
         raise ValueError("--dash needs --out: the ledger keeps the address of each run")
-    if out is not None:
-        context |= describe_files(host)
+    steps = max_steps or host.cfg.scene.episode_steps
     save_curves = dash_episodes(dash, name, len(seeds)) if dash else None
-    record = None if out is None else _Record(out, name, seeds, context)
+    refuse_open_files(env, policy, out)
+    record = None
+    if out is not None:
+        context["tested"] = describe_files(host, policy, steps)
+        record = _Record(out, name, seeds, context)
     results, stopped = [], None
     try:
         for seed in seeds:
@@ -192,9 +217,7 @@ def run_evaluation(
                 trial.start()
             if host.scoring:
                 host.scoring.trial = trial
-            result = run_seed(
-                env, policy, seed, max_steps or host.cfg.scene.episode_steps
-            )
+            result = run_seed(env, policy, seed, steps)
             if "verdict" not in result:
                 result |= _outcome(result)
             if save_curves and host.scoring:
@@ -287,7 +310,8 @@ def changed_scoring(out, folder) -> list[str]:
         )
     if then.get("verifier") != _digest(folder / VERIFIER):
         changed.append(f"{VERIFIER} has changed since the run")
-    if not changed and then.get("scoring_files") not in (None, files_digest(folder)):
+    known = then.get("tested", {}).get("scoring_files")
+    if not changed and known is not None and known != digest(folder):
         changed.append(f"A file beside {VERIFIER} has changed since the run")
     return changed
 

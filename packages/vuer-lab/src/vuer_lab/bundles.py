@@ -14,11 +14,21 @@ from .tasks.providers import ClientView
 
 
 class Checkout(NamedTuple):
-    """Where an environment was opened from. Its ``bundle`` attribute holds this."""
+    """Where an environment was opened from."""
 
     root: Path
     env: str | None  # the entry
     task: str | None  # the entry, or None for the task that the environment has selected
+    loaded: Path  # the file that built it
+
+
+def _remember(opened, *checkout):
+    """Note it at the environment. One that takes no note is as good as before."""
+    try:
+        getattr(opened, "unwrapped", opened)._checkout = Checkout(*checkout)
+    except (AttributeError, TypeError):
+        pass
+    return opened
 
 
 def _read_bundle(root: Path):
@@ -41,8 +51,8 @@ def _select(entries, index, kind, name):
     return name
 
 
-def _load_backend(root, index, entries, name):
-    """Run the backend file that the manifest or the environment selects."""
+def _backend_file(root, index, entries, name):
+    """The backend file that the manifest or the environment selects."""
     entry = entries[name]
     kind = entry["kind"]
     backends = entry.get("backends", {})
@@ -70,6 +80,11 @@ def _load_backend(root, index, entries, name):
     path = (root / executable["path"]).resolve(strict=True)
     if not path.is_relative_to(root):
         raise ValueError(f"Backend registration path must be inside the bundle: {path}")
+    return path
+
+
+def _load_backend(root, index, entries, name):
+    path = _backend_file(root, index, entries, name)
     return path, load_module(path)
 
 
@@ -185,8 +200,7 @@ def open_env(root, env: str | None = None, *, task: str | None = None, tasks=Non
     except Exception:
         scene.close()
         raise
-    getattr(opened, "unwrapped", opened).bundle = Checkout(root, env, None)
-    return opened
+    return _remember(opened, root, env, None, path)
 
 
 def open_task(root, task: str | None = None, *, env: str | None = None, scoring=None):
@@ -208,8 +222,9 @@ def open_task(root, task: str | None = None, *, env: str | None = None, scoring=
 
     opened = open_registered(register_bundle(root, task)[0])
     name = _select(entries, index, "task", task and task_name(root, task))
-    getattr(opened, "unwrapped", opened).bundle = Checkout(root, None, name)
-    return opened
+    return _remember(
+        opened, root, None, name, _backend_file(root, index, entries, name)
+    )
 
 
 def open_task_for_clients(root, task: str, *, env: str | None = None):
