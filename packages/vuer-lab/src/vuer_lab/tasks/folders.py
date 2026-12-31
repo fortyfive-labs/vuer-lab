@@ -72,6 +72,7 @@ def load_task(folder, *, verifier=None, scoring=None):
             frozenset(needs),
             lambda: build(instruction),
             folder,
+            None if verifier is None else Path(verifier).resolve(),
         ),
         judge,
     )

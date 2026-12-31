@@ -225,7 +225,7 @@ def evaluate_task(args):
                 out=out,
                 dash=dash,
                 context=context,
-                starts="given" if args.seeds else "practice",
+                starts="given" if args.seeds or args.seed else "practice",
                 max_steps=args.max_episode_steps,
                 name=title,
                 say=_print_episode,

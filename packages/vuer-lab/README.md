@@ -483,13 +483,16 @@ except on a DreamLake machine.
 - `ledger/`, every number of every step
 - `aggregate.json` and the heatmaps that DreamLake shows
 
-The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) record. While
-policies run, only your user can open it. Afterwards everybody can. If the simulation
+The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) record. Only its
+owner can open what the run wrote, also afterwards, because it would tell the next policy
+about its starts. When the scorer is root in a container, the results go to whoever owns the
+folder they are stored in. Make that folder yourself before you mount it: one that Docker
+makes belongs to root. If the simulation
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
 
-**Which starts?** `evaluate` uses the seeds 0 to 19 and the ones you name with `--episodes`,
-`--seed` or `--seeds`. The same starts make two runs easy to compare, and they are for practice:
+**Which starts?** `evaluate` uses the seeds 0 to 19, or as many from 0 up as `--episodes` says,
+or the ones you name with `--seed` or `--seeds`. The same starts make two runs easy to compare, and they are for practice:
 whoever has the environment can look at them, and a policy can know them by heart. For a score
 that says how a policy does on starts it has never seen, draw new ones for each run:
 
@@ -499,11 +502,13 @@ from vuer_lab.config import draw_seeds
 from vuer_lab.runs import run_evaluation
 
 with open_env("yam-tasks", task="cube_lift") as env:
-    run_evaluation(env, "policy.py", draw_seeds(20), starts="drawn", out="runs/2")
+    run_evaluation(
+        env, "policy.py", draw_seeds(20), starts="drawn", name="cube-lift", out="runs/2"
+    )
 ```
 
 The ledger keeps the seed of every start, so you can run it again, and as `starts` where the seeds
-are from: `practice`, `given` (`--seeds`) or `drawn`.
+are from: `practice` (from 0 up), `given` (`--seed` or `--seeds`) or `drawn`.
 
 **Show it in DreamLake, from your own computer.** This makes the private Source if there is
 none. It needs the `dl` command and a login.
@@ -679,9 +684,12 @@ memory, and a warning says so. Windows is not supported.
 
 This is what you still have to take care of:
 
-- **Files.** The policy can read every file that is open to all users. Make the folders
-  of the tests, the solutions and the score accessible to root only. That is the whole
-  bundle, and runs that you tested before.
+- **Files.** The policy can read every file that is open to all users. Give the bundle to
+  root only, with `chmod -R go= FOLDER`. If the bundle is mounted read-only, copy it to a
+  folder of root first. `evaluate` checks this before the first episode. It does not start
+  while the policy could read or replace a file of the task, except `instruction.md` and what
+  that links, the code that scores it, or a run in the folder that `--out` is in. The message
+  says what to change. It cannot know about other copies, or about secrets of your own.
 - **The command line.** It can read the arguments the scorer was started with, so keep
   seeds and secrets out of them.
 - **Network.** It can use the container's network. Start the container without one.
