@@ -20,7 +20,9 @@ import tempfile
 import time
 import traceback
 import warnings
+from contextlib import suppress
 from functools import cache
+from itertools import count
 from pathlib import Path
 
 from vuer_env.protocol import MAX_MESSAGE_BYTES, VERSION, decode, encode, plain
@@ -73,6 +75,7 @@ class PolicyProcess:
         self.offers = {}
         self.load_s, self.answer_s, self.user = load_s, answer_s, user
         self._folder = self._process = self._socket = self._output = None
+        self._end = None  # as root: what ends the user's programs
 
     def __enter__(self):
         if self._folder is not None:
@@ -88,6 +91,11 @@ class PolicyProcess:
             )
         self._folder = Path(tempfile.mkdtemp(prefix="policy-"))
         try:
+            if self._root:
+                try:
+                    self._end = _End(self.user)
+                except OSError as error:
+                    raise RuntimeError(self._cannot_start(error)) from error
             self._start()
             try:
                 self._ask(None, self.load_s)
@@ -220,7 +228,10 @@ class PolicyProcess:
             process.kill()
 
     def close(self):
-        """End the policy, and everything its user still runs when the scorer is root."""
+        """End the policy, and everything its user still runs when the scorer is root.
+
+        Raises ``PolicyError`` if something of the policy cannot be ended.
+        """
         folder, self._folder = self._folder, None
         if folder is None:
             return
@@ -230,15 +241,23 @@ class PolicyProcess:
                     os.killpg(self._process.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass  # nothing is left of its process group
-                if self._root:
-                    _end_all(self.user)
+                if self._end is not None:
+                    try:
+                        self._end.everything(self._process)
+                    except PolicyError:  # its episode fails, and the next one goes on
+                        self.user = next(
+                            i for i in count(self.user + 1) if not _programs(i)
+                        )
+                        raise
                 self._process.wait()
         finally:
+            if self._end is not None:
+                self._end.close()
             for item in (self._socket, self._output):
                 if item is not None:
                     item.close()
-            self._process = self._socket = self._output = None
-            shutil.rmtree(folder, ignore_errors=True)
+            self._process = self._socket = self._output = self._end = None
+            _remove(folder)
 
 
 def _separate_user():
@@ -272,18 +291,33 @@ def _copy(source, target):
     shutil.copyfile(source, target)
 
 
-def _programs(user):
-    """The process IDs of everything this user runs."""
+def _remove(folder):
+    # Folders in folders, thousands deep, are too much for Python or for the number of
+    # files that it may open.
+    with suppress(RecursionError):
+        shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        with suppress(OSError):  # no room for a program
+            subprocess.run(["rm", "-rf", folder], stderr=subprocess.DEVNULL)
+
+
+def _programs(user, *, ended=False):
+    """The process IDs of everything this user runs.
+
+    ``ended`` gives those of its programs that are over and wait for us to collect them.
+    """
     found = []
     for folder in Path("/proc").iterdir():
         if folder.name.isdigit():
             try:
                 lines = (folder / "status").read_text(errors="replace").splitlines()
             except OSError:
-                continue  # it has just ended
+                continue  # it has just gone
             status = dict(line.split(":\t", 1) for line in lines if ":\t" in line)
-            ended = status.get("State", "X").startswith(("Z", "X"))
-            if not ended and str(user) in status["Uid"].split():
+            state = status.get("State", "X")[0]
+            ours = state == "Z" and int(status["PPid"]) == os.getpid()
+            wanted = ours if ended else state not in "ZX"
+            if wanted and str(user) in status["Uid"].split():
                 found.append(int(folder.name))
     return found
 
@@ -294,6 +328,10 @@ def _programs(user):
 _KILL = """
 import os, sys
 user, spare = map(int, sys.argv[1:])
+os.setresuid(spare, user, 0)  # is it allowed to?
+os.setresuid(0, 0, 0)
+os.write(1, b"1")
+os.read(0, 1)
 os.setresuid(spare, user, 0)
 try:
     os.kill(-1, 9)
@@ -302,20 +340,74 @@ except ProcessLookupError:
 """
 
 
-def _end_all(user, seconds=10.0):
-    """End everything the user runs, also what left the policy's process group."""
-    spare = next(i for i in range(64999, 1, -1) if i != user and not _programs(i))
-    subprocess.run(
-        [sys.executable, "-I", "-S", "-c", _KILL, str(user), str(spare)],
-        cwd="/",
-        stdin=subprocess.DEVNULL,
-        check=True,
-    )
-    deadline = time.monotonic() + seconds
-    while _programs(user):  # they have the signal, and end as soon as they can
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"User {user} still runs programs that cannot be ended")
-        time.sleep(0.001)
+class _End:
+    """Ends all programs of a user. Made before the user has any.
+
+    It waits in a process of its own from the start: a policy that has taken every
+    process of the container leaves no room for another one. It also acts when the scorer
+    is killed.
+    """
+
+    def __init__(self, user):
+        self.user = user
+        self._become_their_parent()
+        self._start()
+
+    def _start(self):
+        user = self.user
+        spare = next(i for i in range(64999, 1, -1) if i != user and not _programs(i))
+        self._process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _KILL, str(user), str(spare)],
+            cwd="/", bufsize=0, start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )  # fmt: skip
+        if self._process.stdout.read(1) != b"1":
+            self.close()
+            raise RuntimeError(
+                f"The scorer cannot end the programs of user {user}. As root it needs the "
+                "rights to change its user and to end programs (CAP_SETUID and CAP_KILL)"
+            )
+
+    @staticmethod
+    def _become_their_parent():
+        """Collect programs that lose their parent, as the first process should.
+
+        In a container that is often the scorer or a shell, which collects nothing. What
+        has ended then still counts, until there is no room for the next policy.
+        """
+        import ctypes
+
+        set_child_subreaper = 36
+        ctypes.CDLL(None).prctl(set_child_subreaper, 1, 0, 0, 0)
+
+    def everything(self, policy, seconds=10.0):
+        """End what the user runs, also what left the policy's process group."""
+        for again in (False, True):
+            if again:
+                self.close()
+                try:
+                    self._start()  # the kernel may have ended the first one
+                except OSError:
+                    break  # there is no room
+            self.close()
+            deadline = time.monotonic() + seconds
+            while _programs(self.user) and time.monotonic() < deadline:
+                time.sleep(0.001)  # they have the signal, and end as soon as they can
+            if not _programs(self.user):
+                policy.wait()
+                while ended := _programs(self.user, ended=True):
+                    for process in ended:
+                        os.waitpid(process, 0)
+                return
+        raise PolicyError("The policy left programs that cannot be ended")
+
+    def close(self):
+        """Let it do its work, and end it."""
+        try:
+            self._process.communicate(b"1", timeout=10)
+        except (subprocess.TimeoutExpired, ValueError):  # stuck, or closed before
+            self._process.kill()
+            self._process.wait()
 
 
 def _frame(message):

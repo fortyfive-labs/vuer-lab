@@ -219,6 +219,18 @@ class Failing(Files):
         """
         self.fails(body, "sent something invalid")
 
+    def test_folders_in_folders_are_removed(self):
+        deep = """
+            os.chdir(os.environ["HOME"])
+            for _ in range(3000):
+                os.mkdir("d")
+                os.chdir("d")
+        """
+        with PolicyProcess(self.write(policy_of(deep))) as policy:
+            folder = policy._folder
+            policy(None)
+        self.assertFalse(folder.exists())
+
 
 class Scene:
     """One joint. Its height is what the verifier reads."""
@@ -332,6 +344,10 @@ class Users(Files):
             self.assertNotIsInstance(caught.exception, PolicyError)
 
 
+HELPERS = """
+    for _ in range(25):
+        subprocess.Popen(["sleep", "600"], start_new_session=True)
+"""
 CHEAT = """
 import os, signal, subprocess
 from pathlib import Path
@@ -387,7 +403,7 @@ class AsRoot(Files):
     @unittest.skipUnless(shutil.which("unshare"), "needs unshare")
     def test_it_ends_a_user_without_programs_as_the_first_process(self):
         # As in a container, where the signal for everybody then reaches nobody.
-        code = "from vuer_lab.policy_process import _end_all; import os; assert os.getpid() == 1; _end_all(10001)"
+        code = "from vuer_lab.policy_process import _End; import os; assert os.getpid() == 1; _End(10001).close()"
         run = subprocess.run(
             ["unshare", "--pid", "--fork", "--mount-proc", sys.executable, "-c", code],
             capture_output=True,
@@ -440,6 +456,78 @@ class AsRoot(Files):
             left = [policy_process._programs(10001) for _ in range(50)]
             self.assertFalse(any(left), left)
         self.assertTrue(all(other.poll() is None for other in others))
+
+    def test_a_full_machine_does_not_keep_a_policy_running(self):
+        with PolicyProcess(self.write(policy_of(HELPERS))) as policy:
+            policy(None)
+            self.assertGreater(len(policy_process._programs(10001)), 20)
+            # What a policy does to the scorer when it has taken every process.
+            full = patch.object(
+                policy_process.subprocess, "Popen", side_effect=BlockingIOError
+            )
+            full.start()
+            self.addCleanup(full.stop)
+        self.assertEqual(policy_process._programs(10001), [])
+
+    @unittest.skipUnless(shutil.which("unshare"), "needs unshare")
+    def test_what_has_ended_does_not_pile_up_in_a_container(self):
+        # There the scorer may be the first process, and nobody else collects them.
+        self.folder.chmod(0o755)
+        code = f"""
+            import os
+            from vuer_lab.policy_process import PolicyProcess
+            assert os.getpid() == 1
+            for _ in range(3):
+                with PolicyProcess({str(self.write(policy_of(HELPERS)))!r}) as policy:
+                    policy(None)
+                print([name for name in os.listdir("/proc") if name.isdigit()])
+        """
+        run = subprocess.run(
+            ["unshare", "--pid", "--fork", "--mount-proc", sys.executable, "-c"]
+            + [textwrap.dedent(code)],
+            capture_output=True, text=True, timeout=60,
+        )  # fmt: skip
+        if "unshare:" in run.stderr:
+            self.skipTest(run.stderr.strip())
+        self.assertEqual(run.stdout, "['1']\n" * 3, run.stderr)
+
+    def test_programs_end_with_a_scorer_that_is_killed(self):
+        self.folder.chmod(0o755)
+        code = (
+            "import sys, time; from vuer_lab.policy_process import PolicyProcess\n"
+            "with PolicyProcess(sys.argv[1]) as policy:\n"
+            "    policy(None); print('ready', flush=True); time.sleep(60)"
+        )
+        scorer = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.write(policy_of(HELPERS)))],
+            stdout=subprocess.PIPE, text=True,
+        )  # fmt: skip
+        self.assertEqual(scorer.stdout.readline(), "ready\n")
+        self.assertGreater(len(policy_process._programs(10001)), 20)
+        scorer.kill()
+        scorer.communicate()
+        ends = time.monotonic() + 10
+        while policy_process._programs(10001) and time.monotonic() < ends:
+            time.sleep(0.01)
+        self.assertEqual(policy_process._programs(10001), [])
+
+    def test_programs_that_cannot_be_ended_cost_one_episode(self):
+        stuck, look = [], policy_process._programs
+        policy = PolicyProcess(self.write(ECHO))
+
+        def programs(user, *, ended=False):
+            return stuck if user == 10001 and not ended else look(user, ended=ended)
+
+        clock = SimpleNamespace(monotonic=iter(range(0, 9999, 6)).__next__, sleep=id)
+        with patch.object(policy_process, "_programs", programs):
+            with self.assertRaisesRegex(PolicyError, "cannot be ended"), policy:
+                stuck.append(1)
+                late = patch.object(policy_process, "time", clock)
+                late.start()
+                self.addCleanup(late.stop)
+            late.stop()
+            with policy:  # the next one is another user
+                self.assertEqual((policy(1), policy.user), (1, 10002))
 
     def test_a_user_that_is_busy_is_refused(self):
         other = subprocess.Popen(["sleep", "60"], user=10002)
