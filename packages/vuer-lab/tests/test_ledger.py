@@ -21,6 +21,7 @@ from vuer_env.vector import SyncVecEnv
 
 from vuer_lab.bundles import open_env, open_task, task_env
 from vuer_lab.cli import main
+from vuer_lab.config import check_seeds, draw_seeds
 from vuer_lab.dash import origin
 from vuer_lab.episodes import check_task, evaluate_episodes
 from vuer_lab.runs import run_evaluation, verify_run
@@ -545,6 +546,70 @@ class Runs(Tasks):
         self.root.chmod(0o755)
         results = run_evaluation(self.open(), spy, [0, 1], out=out)
         self.assertEqual([r["reason"] for r in results], [None, None])
+
+
+@STORED
+class Starts(Tasks):
+    """Where the starts of a run are from, and why that matters."""
+
+    def setUp(self):
+        super().setUp()
+        # Each start has a goal of its own, which the policy does not see.
+        path = self.root / "envs/bench/env.py"
+        old = "self.q = np.full(1, 0.4 if (seed or 0) % 3 == 2 else 0.3)"
+        new = (
+            "rng = np.random.default_rng(seed)\n"
+            "        self.q = rng.uniform(0, 0.3, 1)\n"
+            "        self.goal = rng.uniform(0.4, 1)"
+        )
+        path.write_text(path.read_text().replace(old, new))
+        score = self.folder / "score.py"
+        line = '        ledger.metric("error_m", abs(height - scene.goal))\n'
+        score.write_text(score.read_text() + line)
+        rule = VERIFIER.replace('ledger["height_m"] > LIMIT_M', 'ledger["error_m"] < 0.01')
+        (self.folder / "verifier.py").write_text(rule)
+
+    def by_heart(self, seeds):
+        """A policy that knows the goals of these seeds, as anybody with the env can."""
+        host, table = self.open(), []
+        for seed in seeds:
+            host.reset(seed=seed)
+            table.append((float(host.scene.q[0]), host.scene.goal))
+        policy = self.root / "by_heart.py"
+        policy.write_text(
+            f"TABLE = {table}\n\n\nclass Policy:\n    goal = None\n\n"
+            "    def __call__(self, now):\n        q = float(now['qpos'][0])\n"
+            "        nearest = min(TABLE, key=lambda row: abs(row[0] - q))\n"
+            "        self.goal = self.goal or nearest[1]\n        return [self.goal]\n"
+        )
+        return policy
+
+    def passed(self, seeds, **options):
+        results = run_evaluation(self.open(), self.policy, seeds, **options)
+        return sum(result["verdict"] == "passed" for result in results)
+
+    def test_a_policy_can_know_the_starts_of_practice_but_not_drawn_ones(self):
+        self.policy = self.by_heart(range(20))
+        self.assertEqual(self.passed(range(20), starts="practice"), 20)
+        self.assertLess(self.passed(draw_seeds(20), starts="drawn"), 10)
+
+    def test_drawn_seeds(self):
+        seeds = draw_seeds(200)
+        self.assertEqual(check_seeds("seeds", seeds), seeds)
+        self.assertNotEqual(draw_seeds(200), seeds)
+
+    def test_the_ledger_says_where_they_are_from(self):
+        def stored(*words):
+            out = self.root / f"runs/{len(list(self.root.glob('runs/*')))}"
+            self.cli("evaluate", "nop", *words, "--out", out)
+            trials = json.loads((out / "ledger/eval.json").read_text())["trials"]
+            return {trial["context"]["starts"] for trial in trials}
+
+        self.assertEqual(stored("--episodes", 2), {"practice"})
+        self.assertEqual(stored("--seed", 7, "--episodes", 2), {"practice"})
+        self.assertEqual(stored("--seeds", "3,5"), {"given"})
+        with self.assertRaisesRegex(ValueError, "starts is one of"):
+            run_evaluation(self.open(), "nop", [0], starts="secret")
 
 
 class Handout(Tasks):

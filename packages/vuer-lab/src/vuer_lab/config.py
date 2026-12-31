@@ -5,6 +5,7 @@ import re
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
+from random import SystemRandom
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -73,6 +74,11 @@ def check_seeds(name: str, seeds) -> tuple[int, ...]:
     if len(set(seeds)) != len(seeds):
         raise ValueError(f"{name} must not repeat a seed")
     return seeds
+
+
+def draw_seeds(count: int) -> tuple[int, ...]:
+    """Random starts, different ones at each call, so that no policy can know them."""
+    return tuple(SystemRandom().sample(range(2**32), count))
 
 
 def first_eval_seed(cfg: Training) -> int:
