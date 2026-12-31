@@ -487,7 +487,7 @@ The ledger is a [`dreamlake-eval`](https://pypi.org/project/dreamlake-eval/) rec
 owner can open what the run wrote, also afterwards, because it would tell the next policy
 about its starts. When the scorer is root in a container, the results go to whoever owns the
 folder they are stored in. Make that folder yourself before you mount it: one that Docker
-makes belongs to root. If the simulation
+makes belongs to root. After a hard kill the results stay with root. If the simulation
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
 
@@ -676,8 +676,10 @@ with PolicyProcess("policy.py") as policy:
 
 **Run the scorer as root in a Linux container** to score a policy you do not trust. The
 policy then runs as user 10001, who has no rights, and everything it leaves running is
-ended after each episode. That user must be able to open Python and its packages.
-Policies that run at the same time each need their own `user`.
+ended after each episode, also when the scorer is the first process of the container. If
+something cannot be ended, that episode counts as failed, and the next one runs as another
+user. That user must be able to open Python and its packages. Policies that run at the
+same time each need their own `user`.
 
 Without root, and on macOS, the policy runs as you. It is only kept out of the scorer's
 memory, and a warning says so. Windows is not supported.
@@ -688,14 +690,17 @@ This is what you still have to take care of:
   root only, with `chmod -R go= FOLDER`. If the bundle is mounted read-only, copy it to a
   folder of root first. `evaluate` checks this before the first episode. It does not start
   while the policy could read or replace a file of the task, except `instruction.md` and what
-  that links, the code that scores it, or a run in the folder that `--out` is in. The message
-  says what to change. It cannot know about other copies, or about secrets of your own.
+  that links, the code that scores it, the Git repository these are in, or a run in the folder
+  that `--out` is in. It also refuses an `--out` that everybody may write to. The message says
+  what to change. It cannot know about other copies, or about secrets of your own.
 - **The command line.** It can read the arguments the scorer was started with, so keep
   seeds and secrets out of them.
 - **Network.** It can use the container's network. Start the container without one.
 - **Notes.** It can save files in `/tmp` and read them in the next episode. Use one
   container per episode if that matters.
-- **Computer time, memory and disk.** Limit them on the container.
+- **Computer time, memory, disk and the number of processes.** Limit them on the container.
+  If a policy fills the memory, the system may end the scorer. Then the run is over, and
+  `reward.txt` says 0.
 
 A step costs about 0.1 ms more than a direct call, or 2 ms with a 480×640 colour image.
 Starting and ending a policy takes about 0.1 s, plus what it imports.

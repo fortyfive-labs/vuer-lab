@@ -132,7 +132,8 @@ class _Record:
         inside = [file for path in wrote if path.is_dir() for file in path.iterdir()]
         try:
             for path in (*inside, *filter(Path.exists, wrote), *self.ours):
-                os.chown(path, self.owner.st_uid, self.owner.st_gid)
+                user, group = self.owner.st_uid, self.owner.st_gid
+                os.chown(path, user, group, follow_symlinks=False)
         except OSError as error:  # as on some network folders
             warnings.warn(f"The results stay with root: {error}", stacklevel=4)
 

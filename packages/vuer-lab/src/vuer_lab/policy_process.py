@@ -17,10 +17,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import warnings
+from contextlib import suppress
 from functools import cache
+from itertools import count
 from pathlib import Path
 
 from vuer_env.protocol import MAX_MESSAGE_BYTES, VERSION, decode, encode, plain
@@ -73,6 +76,7 @@ class PolicyProcess:
         self.offers = {}
         self.load_s, self.answer_s, self.user = load_s, answer_s, user
         self._folder = self._process = self._socket = self._output = None
+        self._end = None  # as root: what ends the user's programs
 
     def __enter__(self):
         if self._folder is not None:
@@ -82,12 +86,15 @@ class PolicyProcess:
                 f"Use policy_for(env, {str(self.file)!r}) to run this agent"
             )
         self._root = _separate_user()
-        if self._root and _programs(self.user):
-            raise RuntimeError(
-                f"User {self.user} already runs programs. Pass another ID as user="
-            )
+        if self._root:
+            self.user = _free_user(self.user)
         self._folder = Path(tempfile.mkdtemp(prefix="policy-"))
         try:
+            if self._root:
+                try:
+                    self._end = _End(self.user)
+                except OSError as error:
+                    raise RuntimeError(self._cannot_start(error)) from error
             self._start()
             try:
                 self._ask(None, self.load_s)
@@ -95,7 +102,8 @@ class PolicyProcess:
                 raise RuntimeError(self._cannot_start(error)) from error
             self._ask(self._given, self.load_s)
         except BaseException:
-            self.close()
+            with suppress(PolicyError):  # the first reason counts
+                self.close()
             raise
         return self
 
@@ -105,11 +113,16 @@ class PolicyProcess:
         try:
             return self._ask({"observation": observation}, self.answer_s).get("action")
         except PolicyError:
-            self.close()  # a late answer must not be taken for the next one
+            with suppress(PolicyError):
+                self.close()  # a late answer must not be taken for the next one
             raise
 
-    def __exit__(self, *_):
-        self.close()
+    def __exit__(self, kind, *_):
+        try:
+            self.close()
+        except PolicyError:
+            if kind is None:  # an error of the simulation must stay one
+                raise
 
     def _start(self):
         folder, home = self._folder, self._folder / "home"
@@ -217,9 +230,9 @@ class PolicyProcess:
     def can_reach(self, files) -> list[tuple[str, Path, Path]]:
         """Which of these files the policy could read or replace, and by which path.
 
-        A process tries it as the policy's user. ``"read"`` names the file itself,
-        ``"owns"`` what the user owns of it, and ``"replace"`` the folder that the user
-        may write to. Without root the policy is the same user as the scorer, so this is
+        A process tries it as the policy's user. ``"owns"`` names what the user owns of
+        the path, ``"read"`` the file itself, and ``"replace"`` the file or the folder that
+        the user may write to. Without root the policy is the same user as the scorer, so this is
         for a scorer that is root on Linux.
         """
         names = {os.fsencode(file): file for file in files}
@@ -244,7 +257,10 @@ class PolicyProcess:
             process.kill()
 
     def close(self):
-        """End the policy, and everything its user still runs when the scorer is root."""
+        """End the policy, and everything its user still runs when the scorer is root.
+
+        Raises ``PolicyError`` if something of the policy cannot be ended.
+        """
         folder, self._folder = self._folder, None
         if folder is None:
             return
@@ -254,15 +270,18 @@ class PolicyProcess:
                     os.killpg(self._process.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass  # nothing is left of its process group
-                if self._root:
-                    _end_all(self.user)
-                self._process.wait()
+                if self._end is None:
+                    self._process.wait()
+                else:
+                    self._end.everything(self._process)
         finally:
+            if self._end is not None:
+                self._end.close()
             for item in (self._socket, self._output):
                 if item is not None:
                     item.close()
-            self._process = self._socket = self._output = None
-            shutil.rmtree(folder, ignore_errors=True)
+            self._process = self._socket = self._output = self._end = None
+            _remove(folder)
 
 
 def _is_root():
@@ -300,50 +319,79 @@ def _copy(source, target):
     shutil.copyfile(source, target)
 
 
-def _programs(user):
-    """The process IDs of everything this user runs."""
+def _remove(folder):
+    # Folders in folders, thousands deep, are too much for Python or for the number of
+    # files that it may open.
+    with suppress(RecursionError):
+        shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        with suppress(OSError):  # no room for a program
+            subprocess.run(["rm", "-rf", folder], stderr=subprocess.DEVNULL)
+
+
+def _programs(user, *, ended=False):
+    """The process IDs of everything this user runs.
+
+    ``ended`` gives those of its programs that are over and wait for us to collect them.
+    """
     found = []
     for folder in Path("/proc").iterdir():
         if folder.name.isdigit():
             try:
                 lines = (folder / "status").read_text(errors="replace").splitlines()
             except OSError:
-                continue  # it has just ended
+                continue  # it has just gone
             status = dict(line.split(":\t", 1) for line in lines if ":\t" in line)
-            ended = status.get("State", "X").startswith(("Z", "X"))
-            if not ended and str(user) in status["Uid"].split():
+            state = status.get("State", "X")[0]
+            # With its first thread over a program looks ended while the others still run.
+            over = state in "ZX" and status.get("Threads", "1") in "01"
+            ours = state == "Z" and int(status["PPid"]) == os.getpid()
+            if (over and ours if ended else not over) and (
+                str(user) in status["Uid"].split()
+            ):
                 found.append(int(folder.name))
     return found
 
 
 _REACH = """
-import os, sys
+import os, stat, sys
 known = {}
 
-def holds(path):  # whoever owns a folder can open it, whatever its rights say now
+def holds(path):
     try:
         about = os.stat(path)
     except OSError:
-        return b""
-    if about.st_uid == os.getuid():
-        return b"owns"
-    sticky = about.st_mode & 0o1000  # then only the owner of a file may move it
-    writes = os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
-    return b"replace" if writes and not sticky else b""
+        return ()
+    if about.st_uid == os.getuid():  # who can open it, whatever its rights say now
+        return ("owns",)
+    if not stat.S_ISDIR(about.st_mode):
+        return ("writes",) if os.access(path, os.W_OK) else ()
+    if not os.access(path, os.W_OK | os.X_OK):
+        return ()
+    # In a sticky folder only the owner of a file may move it, but anybody can add one.
+    return ("adds",) if about.st_mode & 0o1000 else ("adds", "writes")
 
 def reach(file):
+    path = file
+    paths = [path]
+    while len(path) > 1:
+        path = os.path.dirname(path)
+        paths.append(path)
+    for path in paths:
+        if path not in known:
+            known[path] = holds(path)
+        if "owns" in known[path]:
+            return b"owns", path
     try:
         os.close(os.open(file, os.O_RDONLY | os.O_NONBLOCK))
         return b"read", file
     except OSError:
         pass
-    path = file
-    while len(path) > 1:
-        if path not in known:
-            known[path] = holds(path)
-        if known[path]:
-            return known[path], path
-        path = os.path.dirname(path)
+    for path in paths:
+        if "writes" in known[path]:
+            return b"replace", path
+    if len(paths) > 1 and "adds" in known[paths[1]] and not os.path.lexists(file):
+        return b"replace", paths[1]
 
 for file in filter(None, sys.stdin.buffer.read().split(b"\\0")):
     if found := reach(file):
@@ -356,30 +404,122 @@ for file in filter(None, sys.stdin.buffer.read().split(b"\\0")):
 # a program that keeps starting itself again. This process takes the user's rights to
 # send signals and nothing more, and a real ID of its own, so the user cannot stop it.
 _KILL = """
-import os, sys
+import ctypes, os, sys
 user, spare = map(int, sys.argv[1:])
+os.setresuid(spare, user, 0)  # is it allowed to?
+os.setresuid(spare, 0, 0)
+os.write(1, b"1")
+os.read(0, 1)
 os.setresuid(spare, user, 0)
 try:
     os.kill(-1, 9)
 except ProcessLookupError:
     pass  # nothing is left, as when the scorer is the first process of a container
+# Shared memory, semaphores and messages (System V) belong to no program, so they stay
+# until somebody removes them.
+libc = ctypes.CDLL(None)
+for kind, name, remove in (
+    ("shm", "shmid", lambda i: libc.shmctl(i, 0, None)),
+    ("sem", "semid", lambda i: libc.semctl(i, 0, 0)),
+    ("msg", "msqid", lambda i: libc.msgctl(i, 0, None)),
+):
+    if os.path.exists(f"/proc/sysvipc/{kind}"):
+        names, *rows = map(str.split, open(f"/proc/sysvipc/{kind}"))
+        for row in (dict(zip(names, row)) for row in rows):
+            if str(user) in (row["uid"], row["cuid"]):
+                remove(int(row[name]))
 """
 
+_STUCK = set()  # users with programs that could not be ended
+_FREEING = threading.Lock()  # a late try must not end the next policy of that user
 
-def _end_all(user, seconds=10.0):
-    """End everything the user runs, also what left the policy's process group."""
-    spare = next(i for i in range(64999, 1, -1) if i != user and not _programs(i))
-    subprocess.run(
-        [sys.executable, "-I", "-S", "-c", _KILL, str(user), str(spare)],
-        cwd="/",
-        stdin=subprocess.DEVNULL,
-        check=True,
-    )
-    deadline = time.monotonic() + seconds
-    while _programs(user):  # they have the signal, and end as soon as they can
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"User {user} still runs programs that cannot be ended")
-        time.sleep(0.001)
+
+def _free_user(user):
+    """This user, or another one while programs of an earlier policy cannot be ended."""
+    with _FREEING:
+        for stuck in tuple(_STUCK):  # perhaps they can now, and then they give up their room
+            with suppress(OSError, RuntimeError):
+                _End(stuck).everything(seconds=1)
+        if user in _STUCK:
+            return next(i for i in count(user + 1000) if not _programs(i))
+    if _programs(user):
+        raise RuntimeError(f"User {user} already runs programs. Pass another ID as user=")
+    return user
+
+
+class _End:
+    """Ends all programs of a user. Made before the user has any.
+
+    It waits in a process of its own from the start: a policy that has taken every
+    process of the container leaves no room for another one. It also acts when the scorer
+    is killed.
+    """
+
+    def __init__(self, user):
+        self.user = user
+        self._become_their_parent()
+        self._start()
+
+    def _start(self):
+        # Two users that end at the same time need two of these IDs: whoever has one can
+        # end every process that has it.
+        first = (self.user + 30000) % 60000 + 100
+        spare = next(i for i in count(first) if i != self.user and not _programs(i))
+        self._process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _KILL, str(self.user), str(spare)],
+            cwd="/", bufsize=0, start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )  # fmt: skip
+        if self._process.stdout.read(1) != b"1":
+            self.close()
+            raise RuntimeError(
+                f"The scorer cannot end the programs of user {self.user}. As root it needs "
+                "the rights to change its user and to end programs (CAP_SETUID and CAP_KILL)"
+            )
+
+    @staticmethod
+    def _become_their_parent():
+        """Collect programs that lose their parent, as the first process should.
+
+        In a container that is often the scorer or a shell, which collects nothing. What
+        has ended then still counts, until there is no room for the next policy.
+        """
+        import ctypes
+
+        set_child_subreaper = 36
+        ctypes.CDLL(None).prctl(set_child_subreaper, 1, 0, 0, 0)
+
+    def everything(self, policy=None, seconds=10.0):
+        """End what the user runs, also what left the policy's process group.
+
+        Raises ``PolicyError`` if something is still there after this time.
+        """
+        worked = self.close()
+        deadline = time.monotonic() + seconds
+        while (left := not worked or _programs(self.user)) and time.monotonic() < deadline:
+            if not worked:  # somebody ended it before it could
+                with suppress(OSError, RuntimeError):
+                    self._start()
+                    worked = self.close()
+            time.sleep(0.001)  # they have the signal, and end as soon as they can
+        if left:
+            _STUCK.add(self.user)
+            raise PolicyError("The policy left programs that cannot be ended")
+        _STUCK.discard(self.user)
+        if policy is not None:
+            policy.wait()
+        while ended := _programs(self.user, ended=True):
+            for process in ended:
+                with suppress(ChildProcessError):  # somebody else has collected it
+                    os.waitpid(process, 0)
+
+    def close(self) -> bool:
+        """Let it do its work, and say whether it did."""
+        try:
+            self._process.communicate(b"1", timeout=10)
+        except (subprocess.TimeoutExpired, ValueError):  # stuck, or closed before
+            self._process.kill()
+        return self._process.wait() == 0
 
 
 def _frame(message):
