@@ -22,6 +22,7 @@ from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
 
 REWARD_FILE = "reward.txt"
+STARTS = ("practice", "given", "drawn")
 
 
 def _digest(path):
@@ -167,6 +168,7 @@ def run_evaluation(
     out=None,
     dash: str | None = None,
     context: Mapping | None = None,
+    starts: str = "given",
     max_steps: int | None = None,
     name: str | None = None,
     say=lambda result: None,
@@ -180,6 +182,10 @@ def run_evaluation(
     of the task and the environment. ``name`` is what the task is called there, instead
     of its ID. ``say`` is called with each result.
 
+    ``starts`` is stored as you give it and says where the seeds are from: ``"practice"``
+    for the ones that everybody uses, 0 and up, ``"drawn"`` for ``draw_seeds``, and
+    otherwise ``"given"``. A policy can know the starts of practice by heart.
+
     As root, this refuses to start while the policy could open the files that tell how it
     is judged, or an earlier run beside ``out``.
     """
@@ -187,10 +193,13 @@ def run_evaluation(
     seeds = check_seeds("seeds", seeds)
     if not seeds:
         raise ValueError("Specify at least one start")
+    if starts not in STARTS:
+        raise ValueError(f"starts is one of {', '.join(STARTS)}, not {starts!r}")
     if not isinstance(policy, (PolicyProcess, RemotePolicy)):
         policy = PolicyProcess(policy)
     name = name or host.task_id
-    context = {**(context or {}), "task": name, **_describe(env, policy)}
+    context = {**(context or {}), "task": name, "starts": starts}
+    context |= _describe(env, policy)
     if dash and out is None:
         raise ValueError("--dash needs --out: the ledger keeps the address of each run")
     save_curves = dash_episodes(dash, name, len(seeds)) if dash else None
