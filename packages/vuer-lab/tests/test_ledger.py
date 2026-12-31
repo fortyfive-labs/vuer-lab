@@ -23,6 +23,7 @@ from vuer_lab.bundles import open_env, open_task, task_env
 from vuer_lab.cli import main
 from vuer_lab.dash import origin
 from vuer_lab.episodes import check_task, evaluate_episodes
+from vuer_lab.policy_process import PolicyError, PolicyProcess
 from vuer_lab.runs import run_evaluation, verify_run
 from vuer_lab.tasks import Ledger
 from vuer_lab.tasks.folders import load_scoring
@@ -503,6 +504,27 @@ class Runs(Tasks):
         self.assertRegex(results[0]["reason"], "^policy_error: .*second line$")
         again = verify_run(out, load_scoring(self.folder).verify)
         self.assertEqual([r["reason"] for r in again], [r["reason"] for r in results])
+        self.assertEqual((out / "reward.txt").read_text(), "0.0\n")
+
+    def test_a_policy_that_breaks_after_the_last_step(self):
+        policy, out = self.root / "lift.py", self.root / "run"
+        policy.write_text(LIFT)
+        close, left = PolicyProcess.close, "The policy left programs that cannot be ended"
+
+        def fails(process):
+            ran = process._folder is not None
+            close(process)
+            if ran:
+                raise PolicyError(left)
+
+        with patch.object(PolicyProcess, "close", fails):
+            results = run_evaluation(self.open(), policy, [0, 2], out=out)
+        found = [(r["verdict"], r["success"], r["reason"]) for r in results]
+        reason = f"policy_error: {left}"
+        self.assertEqual(found[0], ("failed", False, reason))
+        self.assertEqual(found[1], ("not_evaluated", None, "starts_high"))
+        again = verify_run(out, load_scoring(self.folder).verify)
+        self.assertEqual([r["reason"] for r in again], [reason, "starts_high"])
         self.assertEqual((out / "reward.txt").read_text(), "0.0\n")
 
     def test_a_simulation_that_breaks_is_not_a_score(self):

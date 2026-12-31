@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import warnings
@@ -339,24 +340,33 @@ try:
     os.kill(-1, 9)
 except ProcessLookupError:
     pass  # nothing is left, as when the scorer is the first process of a container
-# Shared memory (System V) belongs to no program, so it stays until somebody removes it.
-if os.path.exists("/proc/sysvipc/shm"):
-    names, *rows = map(str.split, open("/proc/sysvipc/shm"))
-    for row in (dict(zip(names, row)) for row in rows):
-        if str(user) in (row["uid"], row["cuid"]):
-            ctypes.CDLL(None).shmctl(int(row["shmid"]), 0, None)
+# Shared memory, semaphores and messages (System V) belong to no program, so they stay
+# until somebody removes them.
+libc = ctypes.CDLL(None)
+for kind, name, remove in (
+    ("shm", "shmid", lambda i: libc.shmctl(i, 0, None)),
+    ("sem", "semid", lambda i: libc.semctl(i, 0, 0)),
+    ("msg", "msqid", lambda i: libc.msgctl(i, 0, None)),
+):
+    if os.path.exists(f"/proc/sysvipc/{kind}"):
+        names, *rows = map(str.split, open(f"/proc/sysvipc/{kind}"))
+        for row in (dict(zip(names, row)) for row in rows):
+            if str(user) in (row["uid"], row["cuid"]):
+                remove(int(row[name]))
 """
 
 _STUCK = set()  # users with programs that could not be ended
+_FREEING = threading.Lock()  # a late try must not end the next policy of that user
 
 
 def _free_user(user):
     """This user, or another one while programs of an earlier policy cannot be ended."""
-    for stuck in tuple(_STUCK):  # perhaps they can now, and then they give up their room
-        with suppress(OSError, RuntimeError):
-            _End(stuck).everything(seconds=1)
-    if user in _STUCK:
-        return next(i for i in count(user + 1000) if not _programs(i))
+    with _FREEING:
+        for stuck in tuple(_STUCK):  # perhaps they can now, and then they give up their room
+            with suppress(OSError, RuntimeError):
+                _End(stuck).everything(seconds=1)
+        if user in _STUCK:
+            return next(i for i in count(user + 1000) if not _programs(i))
     if _programs(user):
         raise RuntimeError(f"User {user} already runs programs. Pass another ID as user=")
     return user
@@ -409,15 +419,15 @@ class _End:
 
         Raises ``PolicyError`` if something is still there after this time.
         """
-        deadline = time.monotonic() + seconds
         worked = self.close()
-        while _programs(self.user) and time.monotonic() < deadline:
+        deadline = time.monotonic() + seconds
+        while (left := not worked or _programs(self.user)) and time.monotonic() < deadline:
             if not worked:  # somebody ended it before it could
                 with suppress(OSError, RuntimeError):
                     self._start()
                     worked = self.close()
             time.sleep(0.001)  # they have the signal, and end as soon as they can
-        if _programs(self.user):
+        if left:
             _STUCK.add(self.user)
             raise PolicyError("The policy left programs that cannot be ended")
         _STUCK.discard(self.user)

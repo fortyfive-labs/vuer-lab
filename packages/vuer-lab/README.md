@@ -673,8 +673,8 @@ This is what you still have to take care of:
 - **Notes.** It can save files in `/tmp` and read them in the next episode. Use one
   container per episode if that matters.
 - **Computer time, memory, disk and the number of processes.** Limit them on the container.
-  With Docker, add `--sysctl kernel.shmmni=0` if you limit the memory. Otherwise a policy can
-  fill it with shared memory that belongs to no program, and the scorer may be ended for that.
+  If a policy fills the memory, the system may end the scorer. Then the run is over, and
+  `reward.txt` says 0.
 
 A step costs about 0.1 ms more than a direct call, or 2 ms with a 480×640 colour image.
 Starting and ending a policy takes about 0.1 s, plus what it imports.

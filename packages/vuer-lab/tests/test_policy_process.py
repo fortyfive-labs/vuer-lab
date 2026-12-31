@@ -582,21 +582,25 @@ class AsRoot(Files):
             policy._end._process.kill()
         self.assertEqual(policy_process._programs(10001), [])
 
-    def test_shared_memory_does_not_outlive_the_policy(self):
+    def test_what_belongs_to_no_program_does_not_outlive_the_policy(self):
         body = """
             import ctypes
+            libc = ctypes.CDLL(None)
             for _ in range(3):
-                assert ctypes.CDLL(None).shmget(0, 4096, 0o1600) >= 0
+                assert libc.shmget(0, 4096, 0o1600) >= 0
+                assert libc.semget(0, 10, 0o1600) >= 0
+                assert libc.msgget(0, 0o1600) >= 0
         """
 
-        def segments():
-            lines = Path("/proc/sysvipc/shm").read_text().splitlines()[1:]
-            return [line for line in lines if " 10001 " in line]
+        def left(kind):
+            lines = Path("/proc/sysvipc", kind).read_text().splitlines()[1:]
+            return sum("10001" in line.split() for line in lines)
 
+        kinds = ("shm", "sem", "msg")
         with PolicyProcess(self.write(policy_of(body))) as policy:
             policy(None)
-            self.assertEqual(len(segments()), 3)
-        self.assertEqual(segments(), [])
+            self.assertEqual([left(kind) for kind in kinds], [3, 3, 3])
+        self.assertEqual([left(kind) for kind in kinds], [0, 0, 0])
 
     def test_a_user_that_is_busy_is_refused(self):
         other = subprocess.Popen(["sleep", "60"], user=10002)
