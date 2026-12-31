@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import sys
 from pathlib import Path
 
 from .agents import is_agent
@@ -103,10 +104,10 @@ def _written(folder):
 
 
 def _bundle(folder):
-    """The bundle that a folder is in, or else the folder."""
+    """The bundle that a folder is in. The folder, if that holds the policy's Python."""
     for parent in (folder, *folder.parents):
         if any((parent / name).is_file() for name in ("bundles.json", "bundle.json")):
-            return parent
+            return folder if Path(sys.prefix).is_relative_to(parent) else parent
     return folder
 
 
@@ -119,7 +120,8 @@ def _history(folder):
                 parent / git.read_text(errors="replace").removeprefix("gitdir:").strip()
             )
             if (common := git / "commondir").is_file():
-                git = Path(os.path.normpath(git / common.read_text().strip()))
+                git = git / common.read_text().strip()
+            git = Path(os.path.normpath(git))
         if git.is_dir():
             yield git / "HEAD", RULE, git
             yield git / "objects", RULE, git
