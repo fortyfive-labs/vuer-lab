@@ -6,10 +6,15 @@ environment service. Training parameters and sweeps use `params-proto`.
 Install Vuer Lab from PyPI. Its dependencies include Vuer Env.
 
 ```sh
-python -m pip install vuer-lab
+python -m pip install vuer-lab            # tasks, evaluation, serving, recording
+python -m pip install 'vuer-lab[train]'   # also training, and running a trained policy.pt
 ```
 
-To install both packages from source, run `uv pip install . ./packages/vuer-lab` from the repository root.
+Only `train` installs PyTorch. Up to version 0.2.5 it was always installed, so add `[train]` when
+you upgrade a machine that trains.
+
+To install both packages from source, run `uv pip install . './packages/vuer-lab[train]'` from the
+repository root.
 
 To learn from demonstrations instead of rewards, see the standalone
 [YAM pick-and-place example](https://github.com/fortyfive-labs/vuer-env/tree/main/examples/yam-pick-place).
@@ -36,7 +41,7 @@ For a new recording, pass each group of bindings separately to `recording_signal
 
 ## Train a policy with PPO
 
-Supply one of three targets in `run.json`:
+This needs `vuer-lab[train]`. Supply one of three targets in `run.json`:
 
 - a registered environment ID, to run the simulation in the training process;
 - `shm:///path/to/socket`, to reach a simulation in another process or
@@ -195,7 +200,7 @@ bundle reference automatically.
 Install logging support from the repository root.
 
 ```sh
-uv pip install . './packages/vuer-lab[dash]'
+uv pip install . './packages/vuer-lab[train,dash]'
 dl login
 ```
 
@@ -864,8 +869,8 @@ the supplied verifiers. Run untrusted policies in a
 ## Run one episode from Python
 
 Use [examples/rollout.py](examples/rollout.py) with a Vuer Lab checkpoint and a
-matching simulator. The native API uses PyTorch tensors and Vuer Env. It does
-not require Gymnasium, mjlab, Isaac Lab, or RSL-RL.
+matching simulator. The native API uses PyTorch tensors (`vuer-lab[train]`) and
+Vuer Env. It does not require Gymnasium, mjlab, Isaac Lab, or RSL-RL.
 
 ```sh
 python packages/vuer-lab/examples/rollout.py <registered-simulator-id> <policy.pt>

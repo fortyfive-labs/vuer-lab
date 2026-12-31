@@ -138,7 +138,7 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
             settings = {prefix + "TOKEN": "secret", prefix + "URI": "wss://service/env"}
             with (
                 patch.dict(os.environ, settings, clear=True),
-                patch("vuer_lab.training.make") as make,
+                patch("vuer_lab.envs.make") as make,
             ):
                 for target in ("wss://other/env", "shm:///other"):
                     with self.assertRaisesRegex(
@@ -155,7 +155,7 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.dict(os.environ, settings, clear=True),
-            patch("vuer_lab.training.make") as make,
+            patch("vuer_lab.envs.make") as make,
         ):
             with self.assertRaisesRegex(ValueError, "Set VUER_ENV_TOKEN"):
                 open_env("wss://service/env")

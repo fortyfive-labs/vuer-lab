@@ -29,10 +29,10 @@ jobs:
             install: -e .
             suites: tests
           - python: "3.11"
-            install: -e . -e packages/vuer-lab[eval,record] mujoco
+            install: -e . -e packages/vuer-lab[eval,record,train] mujoco
             suites: tests packages/vuer-lab/tests
           - python: "3.13"
-            install: -e . -e packages/vuer-lab[eval,record] mujoco
+            install: -e . -e packages/vuer-lab[eval,record,train] mujoco
             suites: tests packages/vuer-lab/tests
     name: Python ${{ matrix.python }}
     steps:
@@ -104,5 +104,14 @@ jobs:
           print(len(sys.argv) - 1, "modules, missing:", missing)
           sys.exit(bool(missing) or len(sys.argv) == 1)
           '
+      - name: Evaluate policies without PyTorch
+        run: |
+          uv pip install "$(ls dist/vuer_lab-*.whl)[eval,record]" mujoco pytest
+          .venv/bin/python -I -c 'from importlib.util import find_spec; assert not find_spec("torch")'
+          cd packages/vuer-lab/tests
+          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,open_env,policy_process,agents}.py \
+            test_{remote_policy,serve_task,task_providers,task_recording,record}.py
       - name: Import what the README's rollout example uses
-        run: .venv/bin/python -I -c 'import runpy; runpy.run_path("packages/vuer-lab/examples/rollout.py")'
+        run: |
+          uv pip install "$(ls dist/vuer_lab-*.whl)[train]"
+          .venv/bin/python -I -c 'import runpy; runpy.run_path("packages/vuer-lab/examples/rollout.py")'

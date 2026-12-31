@@ -53,7 +53,7 @@ The robot, scene and MuJoCo model stay the same. From the repository root,
 install both packages and pass the pulled bundle.
 
 ```sh
-uv pip install . ./packages/vuer-lab -r examples/yam-pick-place/requirements.txt
+uv pip install . './packages/vuer-lab[train]' -r examples/yam-pick-place/requirements.txt
 python examples/yam-pick-place/switch_tasks.py yam-demo/yam
 ```
 

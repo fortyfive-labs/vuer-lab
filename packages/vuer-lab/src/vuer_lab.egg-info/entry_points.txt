@@ -1,0 +1,2 @@
+[console_scripts]
+vuer-lab = vuer_lab.cli:main
