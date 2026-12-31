@@ -17,6 +17,7 @@ from ..envs import (
     RewardTermCfg,
     TerminationTermCfg,
 )
+from ..policy import policy_observation_key
 from ..robots import RobotIO
 from .scoring import REWARD, Scoring
 
@@ -264,8 +265,6 @@ class ClientView(Wrapper):
     INFO = ("ticks", "physics_ticks")
 
     def __init__(self, env):
-        from ..policy import policy_observation_key  # loads torch
-
         super().__init__(env)
         env.score_reward = False
         self._group = policy_observation_key(env.observation_space)

@@ -14,8 +14,6 @@ dependencies = [
     "vuer-env>=0.1.6,<0.2",
     "params-proto>=3.3,<4",
     "numpy>=1.26,<3",
-    "torch>=2.4,<3",
-    "tensordict>=0.8,<1",
 ]
 
 [project.urls]
@@ -23,6 +21,8 @@ Documentation = "https://vuer-lab.dreamlake.ai/"
 Repository = "https://github.com/fortyfive-labs/vuer-env/tree/main/packages/vuer-lab"
 
 [project.optional-dependencies]
+# Trains a policy, and runs a trained one. The rest does not need PyTorch.
+train = ["torch>=2.4,<3", "tensordict>=0.8,<1"]
 tasks = ["PyYAML>=6,<7"]
 record = ["pyarrow>=14", "PyYAML>=6,<7"]
 # Stores the ledger of `vuer-lab test`.

@@ -14,7 +14,7 @@ from vuer_env.protocol import ARRAYS, VERSION, decode, encode
 from websockets.sync.client import connect
 
 from vuer_lab.bundles import register_bundle
-from vuer_lab.training import open_env
+from vuer_lab.envs import open_env
 
 TOKEN = "made-up-token"
 CRITIC = """

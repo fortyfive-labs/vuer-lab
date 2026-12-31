@@ -220,7 +220,7 @@ def open_task(root, task: str | None = None, *, env: str | None = None, scoring=
         return open_env(root, env, task=task and _task_id(task), tasks=given)
     if scoring is not None:
         raise ValueError("Only a task written as text can take another scoring")
-    from .training import open_env as open_registered
+    from .envs import open_env as open_registered
 
     opened = open_registered(register_bundle(root, task)[0])
     name = _select(entries, index, "task", task and task_name(root, task))

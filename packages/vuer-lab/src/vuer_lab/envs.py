@@ -6,9 +6,11 @@ from math import isclose
 from typing import Any, Protocol
 from warnings import warn
 
-from vuer_env import Env, EnvSpec
+from vuer_env import Env, EnvSpec, make, registry
+from vuer_env.core._factory import _connection_defaults, _env_setting
 from vuer_env.spaces import Dict, Space
 
+from .config import is_remote, is_shared_memory
 from .scene import SceneCfg
 
 
@@ -189,6 +191,35 @@ class ManagerBasedRLEnv(Env):
             self.scene.close()
 
 
+def open_env(target):
+    """Open ``target``: a registered id (this process), a ``ws://``/``wss://`` URL
+    (another machine) or a ``shm:///path`` socket (another container on this machine)."""
+    remote, shared = is_remote(target), is_shared_memory(target)
+    token = None
+    if remote or shared:
+        uri, token = _env_setting("URI"), _env_setting("TOKEN")
+        if token and uri:
+            if uri != target:
+                raise ValueError(
+                    "The configured token belongs to a different environment URI"
+                )
+            # Each prefix's token goes only to its own URI, as in vuer_env.make().
+            token = _connection_defaults(target, None)[1]
+    if remote and not token:
+        raise ValueError(
+            "Set VUER_ENV_TOKEN or DL_ENV_TOKEN when connecting to a remote simulator"
+        )
+    if not (remote or shared) and registry.get(target).kind == "robot":
+        raise ValueError("vuer-lab requires a simulation environment")
+    provider = make(target, token=token or None)
+    kind = getattr(provider.spec, "backend", None)
+    service_kind = getattr(provider, "backend_kind", None)
+    if kind == "robot" or ((remote or shared) and (service_kind or kind) != "sim"):
+        provider.close()
+        raise ValueError("vuer-lab requires a simulation environment")
+    return provider
+
+
 class RolloutEnv:
     """Expose one registered simulator through the batched native rollout API.
 
@@ -196,9 +227,7 @@ class RolloutEnv:
     """
 
     def __init__(self, cfg, *, device="cpu"):
-        import torch
-
-        from .training import open_env
+        from ._torch import torch
 
         if cfg.scene.num_envs != 1 or cfg.auto_reset:
             raise ValueError("Native rollout requires num_envs=1 and auto_reset=False")

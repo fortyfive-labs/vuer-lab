@@ -11,21 +11,19 @@ from time import perf_counter
 from typing import Protocol
 
 import numpy as np
-import torch
-from vuer_env import make, registry
-from vuer_env.core._factory import _connection_defaults, _env_setting
 
+from ._torch import torch
 from .algorithms import PPO
 from .config import (
     Training,
     configured,
     episode_seeds,
     first_eval_seed,
-    is_remote,
-    is_shared_memory,
 )
 from .dash import log_episodes, open_run, start_run
-from .policy import ActorCritic, action_to_env, observation_groups, space_signature
+from .envs import open_env
+from .networks import ActorCritic
+from .policy import action_to_env, observation_groups, space_signature
 from .resume import (
     check_settings,
     load_checkpoint,
@@ -43,35 +41,6 @@ class OnPolicyAlgorithm(Protocol):
     Its state must load with ``torch.load(weights_only=True)``."""
 
     def update(self, rollout: Rollout) -> dict[str, float]: ...
-
-
-def open_env(target):
-    """Open ``target``: a registered id (this process), a ``ws://``/``wss://`` URL
-    (another machine) or a ``shm:///path`` socket (another container on this machine)."""
-    remote, shared = is_remote(target), is_shared_memory(target)
-    token = None
-    if remote or shared:
-        uri, token = _env_setting("URI"), _env_setting("TOKEN")
-        if token and uri:
-            if uri != target:
-                raise ValueError(
-                    "The configured token belongs to a different environment URI"
-                )
-            # Each prefix's token goes only to its own URI, as in vuer_env.make().
-            token = _connection_defaults(target, None)[1]
-    if remote and not token:
-        raise ValueError(
-            "Set VUER_ENV_TOKEN or DL_ENV_TOKEN when connecting to a remote simulator"
-        )
-    if not (remote or shared) and registry.get(target).kind == "robot":
-        raise ValueError("vuer-lab requires a simulation environment")
-    provider = make(target, token=token or None)
-    kind = getattr(provider.spec, "backend", None)
-    service_kind = getattr(provider, "backend_kind", None)
-    if kind == "robot" or ((remote or shared) and (service_kind or kind) != "sim"):
-        provider.close()
-        raise ValueError("vuer-lab requires a simulation environment")
-    return provider
 
 
 class OnPolicyRunner:

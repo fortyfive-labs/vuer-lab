@@ -7,8 +7,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
-import torch
 
+from ._torch import torch
 from .config import Training, is_remote, is_shared_memory
 from .policy import space_signature
 
