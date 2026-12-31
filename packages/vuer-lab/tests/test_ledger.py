@@ -19,6 +19,7 @@ import numpy as np
 from test_open_env import ENV, OpenEnv
 from vuer_env.vector import SyncVecEnv
 
+from vuer_lab.agents import instruction
 from vuer_lab.bundles import open_env, open_task, task_env
 from vuer_lab.cli import main
 from vuer_lab.dash import origin
@@ -320,8 +321,9 @@ class Runs(Tasks):
 
         words = ("evaluate", "oracle", "--episodes", 1)
         os.environ["DREAMLAKE_DASH"] = "team/arm"
-        with patch("vuer_lab.dash.dash_episodes", dash), patch(
-            "vuer_lab.runs.dash_episodes", dash
+        with (
+            patch("vuer_lab.dash.dash_episodes", dash),
+            patch("vuer_lab.runs.dash_episodes", dash),
         ):
             text = self.cli(*words)  # not on a machine: nothing is stored
             self.assertIn("DREAMLAKE_DASH is not used: add --out", text)
@@ -624,6 +626,21 @@ class Handout(Tasks):
         (self.folder / "instruction.md").write_text("[a](missing.txt)")
         text = self.cli("handout", self.root / "other", code=2)
         self.assertIn("links missing.txt, which is not a file", text)
+
+    def test_the_agent_and_the_policy_get_the_limits_filled_in(self):
+        (self.folder / "instruction.md").write_text("Raise it by {{height}}.\n")
+        code = self.folder / "verifier.py"
+        code.write_text(code.read_text() + '\nVARIABLES = {"height": "5 cm"}\n')
+        env = self.open()
+        env.reset(seed=0)
+        self.assertEqual(env.commands["instruction"], "Raise it by 5 cm.")
+        self.assertEqual(instruction(env), "Raise it by 5 cm.")
+        self.cli("handout", self.root / "handout")
+        told = self.root / "handout/tasks/cube-raise/instruction.md"
+        self.assertEqual(told.read_text(), "Raise it by 5 cm.\n")
+        code.write_text(code.read_text().replace('height"', 'other"'))
+        with self.assertRaisesRegex(ValueError, "No value for height"):
+            self.open()
 
     def test_names_that_are_never_for_the_agent(self):
         names = (
