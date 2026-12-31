@@ -1,6 +1,7 @@
 """Everything but training works without PyTorch, which only vuer-lab[train] installs."""
 
 import json
+import pickle
 import pkgutil
 import subprocess
 import sys
@@ -83,9 +84,14 @@ class WithoutTorch(Tasks):
                 self.assertNotIn("Traceback", done.stderr)
 
     @unittest.skipUnless(find_spec("torch"), "install vuer-lab[train]")
-    def test_the_networks_are_still_found_in_policy(self):
-        from vuer_lab import networks, policy
+    def test_what_moved_is_still_found(self):
+        from vuer_lab import episodes, networks, policy, training
 
         self.assertIs(policy.ActorCritic, networks.ActorCritic)
+        for name in ("load_policy", "open_env", "torch"):
+            self.assertIs(getattr(episodes, name), getattr(training, name))
+        saved = pickle.dumps(networks.RunningMoments(2))
+        self.assertIn(b"vuer_lab.policy", saved)  # as in 0.2.5
+        self.assertIsInstance(pickle.loads(saved), policy.RunningMoments)
         with self.assertRaisesRegex(AttributeError, "no attribute 'Actor'"):
             policy.Actor

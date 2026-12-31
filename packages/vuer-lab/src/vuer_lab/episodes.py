@@ -213,3 +213,12 @@ def evaluate_checkpoint(
             return action_to_env(action_space, action)
 
         return evaluate_episodes(env, act, seeds, max_steps=max_steps)
+
+
+def __getattr__(name):
+    # They were here once, and they need PyTorch, which only training installs.
+    if name in ("load_policy", "open_env", "torch"):
+        from . import training
+
+        return getattr(training, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

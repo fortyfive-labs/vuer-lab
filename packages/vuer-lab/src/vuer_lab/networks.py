@@ -105,3 +105,8 @@ class ActorCritic(nn.Module):
     def constrain_std(self):
         if not self.discrete:
             self.std.clamp_(min=0.001)
+
+
+# A network that was saved whole names this module, also in files of version 0.2.5.
+for _network in (RunningMoments, ActorCritic):
+    _network.__module__ = "vuer_lab.policy"
