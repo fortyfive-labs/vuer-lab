@@ -158,7 +158,7 @@ class PolicyProcess:
 
     def _cannot_start(self, error):
         text = f"Cannot start a process for the policy: {error}"
-        if self._root:
+        if _is_root():
             text += (
                 f"\nUser {self.user} must be able to open Python, its packages "
                 f"and {tempfile.gettempdir()}"
@@ -214,6 +214,26 @@ class PolicyProcess:
         how = f"signal {-code}" if code < 0 else f"exit code {code}"
         return f"The policy's process ended with {how}" + (f"\n{said}" if said else "")
 
+    def can_open(self, files):
+        """The first of these files that the policy could read, or ``None``.
+
+        A process tries it as the policy's user. Without root the policy is the same user
+        as the scorer, so nothing is out of its reach, and this gives ``None``.
+        """
+        files = {os.fsencode(file): file for file in files}
+        if not (files and _is_root()):
+            return None
+        try:
+            tried = subprocess.run(
+                [sys.executable, "-I", "-S", "-c", _OPEN], cwd="/", input=b"\0".join(files),
+                capture_output=True, user=self.user, group=self.user, extra_groups=[],
+            )  # fmt: skip
+        except OSError as error:
+            raise RuntimeError(self._cannot_start(error)) from error
+        if tried.returncode:
+            raise RuntimeError(self._cannot_start(tried.stderr.decode(errors="replace")))
+        return files.get(tried.stdout)
+
     def kill(self):
         """End the policy's process while another thread waits for its answer."""
         if (process := self._process) is not None:
@@ -241,8 +261,12 @@ class PolicyProcess:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def _is_root():
+    return sys.platform == "linux" and os.geteuid() == 0
+
+
 def _separate_user():
-    if sys.platform == "linux" and os.geteuid() == 0:
+    if _is_root():
         return True
     _warn_same_user()
     return False
@@ -286,6 +310,32 @@ def _programs(user):
             if not ended and str(user) in status["Uid"].split():
                 found.append(int(folder.name))
     return found
+
+
+_OPEN = """
+import os, sys
+seen = set()
+
+def owns(path):  # and so it can open it, whatever the rights say now
+    while path not in seen and len(path) > 1:
+        seen.add(path)
+        try:
+            if os.stat(path).st_uid == os.getuid():
+                return True
+        except OSError:
+            pass
+        path = os.path.dirname(path)
+
+def opens(path):
+    try:
+        os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        return True
+    except OSError:
+        return owns(path)
+
+files = sys.stdin.buffer.read().split(b"\\0")
+sys.stdout.buffer.write(next(filter(opens, files), b""))
+"""
 
 
 # One kill(-1) reaches everything the user runs at once. Going through a list would miss

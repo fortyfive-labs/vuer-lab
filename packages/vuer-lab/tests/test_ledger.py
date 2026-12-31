@@ -78,6 +78,7 @@ class Tasks(unittest.TestCase):
         text = ENV.replace("options):\n        self.q = np.zeros(1)", start)
         (self.root / "envs/bench/env.py").write_text(text)
         self.folder = self.root / "tasks/cube-raise"
+        (self.root / "tasks").chmod(0o700)  # some tests open the root to the policy
         (self.folder / "oracles").mkdir(parents=True)
         (self.folder / "figures").mkdir()
         for name in ("start", "fail"):
@@ -229,8 +230,10 @@ class Runs(Tasks):
             [(trial["nodeId"], trial["caseId"]) for trial in trials],
             [(f"cube-raise[seed-{seed}]", "cube-raise") for seed in range(3)],
         )
-        for path, mode in (("ledger", 0o755), ("ledger/events.jsonl", 0o644)):
-            self.assertEqual(stat.S_IMODE((out / path).stat().st_mode), mode)
+        for path in (out, *out.rglob("*")):  # only for the owner
+            mode = 0o700 if path in (out, out / "ledger") else 0o600
+            if path.is_file() or mode == 0o700:
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
         self.assertIn(
             "already holds a run", self.cli("evaluate", "nop", "--out", out, code=2)
         )
@@ -254,8 +257,6 @@ class Runs(Tasks):
         self.assertTrue(report["complete"])
         self.assertEqual(len(report["rows"]), 3)
         self.assertEqual([view["metric"] for view in report["views"]], ["held_s"])
-        for file in [out / ".dreamrc", *out.glob("metric-*/*")]:
-            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o644)
 
         tools, said = self.root / "bin", self.root / "said"
         tools.mkdir()
@@ -533,18 +534,107 @@ class Runs(Tasks):
         spy = self.root / "spy.py"
         spy.write_text(
             "import os, stat\n\n\nclass Policy:\n    def __call__(self, now):\n"
+            f"        if os.getuid() == 10001:\n            try:\n"
+            f"                os.listdir({str(out)!r})\n"
+            "            except PermissionError:\n                return [0.9]\n"
+            "            raise AssertionError('opened the run')\n"
             f"        mode = stat.S_IMODE(os.stat({str(out / 'ledger')!r}).st_mode)\n"
             "        assert mode == 0o700, oct(mode)\n"
             f"        mode = stat.S_IMODE(os.stat({str(out / 'cicd.json')!r}).st_mode)\n"
-            "        assert mode == 0o600, oct(mode)\n"
-            f"        if os.getuid() == 10001:\n            try:\n"
-            f"                open({str(out / 'ledger/events.jsonl')!r})\n"
-            "            except PermissionError:\n                return [0.9]\n"
-            "            raise AssertionError('read the ledger')\n        return [0.9]\n"
+            "        assert mode == 0o600, oct(mode)\n        return [0.9]\n"
         )
         self.root.chmod(0o755)
         results = run_evaluation(self.open(), spy, [0, 1], out=out)
         self.assertEqual([r["reason"] for r in results], [None, None])
+
+
+@unittest.skipUnless(ROOT, "needs root on Linux")
+class Closed(Tasks):
+    """What a policy could use to know the answer is closed, or nothing starts."""
+
+    def setUp(self):
+        super().setUp()
+        self.root.chmod(0o755)
+        self.policy = self.root / "mine.py"
+        self.policy.write_text(LIFT)
+
+    def refuses(self, file, folder, **options):
+        run = f"could read {file}, .* chmod -R go= {folder}$"
+        with self.assertRaisesRegex(ValueError, run):
+            run_evaluation(self.open(**options), self.policy, [0])
+        with self.assertRaisesRegex(ValueError, run):
+            evaluate_episodes(self.open(**options), self.policy, [0])
+
+    def test_the_folder_of_the_task(self):
+        (self.root / "tasks").chmod(0o755)
+        for path in self.folder.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o600)
+        # The policy may see what it is told, and nothing else.
+        for name in ("instruction.md", "figures/start.png"):
+            (self.folder / name).chmod(0o644)
+        out = self.root / "runs/1"
+        run_evaluation(self.open(), self.policy, [0], out=out)
+        for name in ("verifier.py", "score.py", "oracles/lift.py", "figures/fail.png"):
+            with self.subTest(name=name):
+                (self.folder / name).chmod(0o644)
+                self.refuses(self.folder / name, self.folder)
+                self.assertIn("could read", self.cli("evaluate", self.policy, code=2))
+                evaluate_episodes(self.open(), "oracle", [0])  # one of ours
+                (self.folder / name).chmod(0o600)
+
+    @STORED
+    def test_nothing_is_made_when_it_refuses(self):
+        (self.root / "tasks").chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "could read"):
+            run_evaluation(self.open(), self.policy, [0], out=self.root / "runs/1")
+        self.assertFalse((self.root / "runs").exists())
+
+    def test_what_the_policy_owns_is_open_to_it(self):
+        (self.root / "tasks").chmod(0o755)
+        self.folder.chmod(0o000)
+        os.chown(self.folder, 10001, 10001)
+        with self.assertRaisesRegex(ValueError, "could read"):
+            evaluate_episodes(self.open(), self.policy, [0])
+        self.folder.chmod(0o700)
+        os.chown(self.folder, 0, 0)
+        mine = self.root / "mine"
+        mine.mkdir()
+        os.chown(mine, 10001, 10001)
+        with self.assertRaisesRegex(ValueError, f"who owns {mine}"):
+            run_evaluation(self.open(), self.policy, [0], out=mine / "runs/1")
+
+    def test_a_folder_with_other_scoring(self):
+        other = self.root / "other"
+        other.mkdir()
+        for name in ("score.py", "verifier.py"):
+            (other / name).write_text((self.folder / name).read_text())
+        (other / "verifier.py").chmod(0o600)
+        self.refuses(other / "score.py", other, scoring=other)
+        other.chmod(0o700)
+        evaluate_episodes(self.open(scoring=other), self.policy, [0])
+
+    @STORED
+    def test_an_earlier_run(self):
+        first, second = self.root / "runs/1", self.root / "runs/2"
+        run_evaluation(self.open(), self.policy, [0], out=first)
+        run_evaluation(self.open(), self.policy, [0], out=second)
+        for path in (first, first / "ledger"):
+            path.chmod(0o755)
+        (first / "ledger/events.jsonl").chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "earlier run.* chmod -R go= .*/runs/1"):
+            run_evaluation(self.open(), self.policy, [0], out=self.root / "runs/3")
+
+    @STORED
+    def test_results_belong_to_whoever_owns_the_place(self):
+        place = self.root / "yours"  # as a folder of yours that a container mounts
+        place.mkdir()
+        os.chown(place, 1234, 1235)
+        for name in ("a", "b/c"):
+            run_evaluation(self.open(), self.policy, [0], out=place / name)
+        for path in place.rglob("*"):
+            seen = path.stat()
+            self.assertEqual((seen.st_uid, seen.st_gid), (1234, 1235), path)
+        self.assertEqual(stat.S_IMODE((place / "a").stat().st_mode), 0o700)
 
 
 class Handout(Tasks):
