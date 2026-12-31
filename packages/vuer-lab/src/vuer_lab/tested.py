@@ -8,13 +8,12 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .bundles import Checkout, _read_bundle, task_name
-from .tasks.folders import VERIFIER
 from .tasks.providers import TaskProvider
 
 PACKAGES = ("vuer-lab", "vuer-env", "mujoco")
 SKIPPED = {"__pycache__", ".git", ".dreamlake", "node_modules", "MUJOCO_LOG.TXT"}
 NAMED = 20  # files that the record names
-GONE = "unreadable"
+NOT_READ = "not read"
 
 
 def describe_files(host, policy, max_steps: int) -> dict:
@@ -42,7 +41,7 @@ def describe_files(host, policy, max_steps: int) -> dict:
     provider = getattr(host, "task_provider", None)
     places = {}
     if isinstance(provider, TaskProvider):
-        places = {"task": provider.folder, "scoring": _scoring(host, provider)}
+        places = {"task": provider.folder, "scoring": _scoring(host)}
     for name, place in places.items():
         if place is None:
             about[f"{name}_from"] = "given"
@@ -56,16 +55,11 @@ def describe_files(host, policy, max_steps: int) -> dict:
     return about
 
 
-def _scoring(host, provider):
+def _scoring(host):
     """The folder or the file with the code that judges, if it is from one."""
     if scoring := getattr(host, "scoring", None):
         return scoring.folder
-    if provider.folder is None and provider.verifier is None:
-        return None
-    file = provider.verifier or provider.folder / VERIFIER
-    check = getattr(type(getattr(host, "_verifier", None)), "check", None)
-    ran = getattr(getattr(check, "__code__", None), "co_filename", "")
-    return file if os.path.realpath(ran) == os.path.realpath(file) else None
+    return getattr(getattr(host, "_verifier", None), "_file", None)
 
 
 def digest(path, known: dict | None = None) -> str:
@@ -142,16 +136,17 @@ def _uses(root, entry):
     """The files of an entry: folders, name prefixes such as ``a/b*``, or ``/`` for all."""
     uses = entry.get("uses")
     for use in [*(["/"] if uses is None else uses), entry.get("path") or ""]:
-        place = root / use.lstrip("/")
-        if not use or ".." in place.parts:
+        place, star, _ = use.lstrip("/").partition("*")
+        if not use or ".." in Path(place).parts:
             continue
-        if os.path.exists(place) or not use.endswith("*"):
-            yield from _walk(place)
-        elif os.path.isdir(place.parent):
-            for name in os.listdir(place.parent):
-                path = place.parent / name
-                if name.startswith(place.name.rstrip("*")) and not _skipped(path):
-                    yield from _walk(path)
+        if not star:
+            yield from _walk(root / place)
+            continue
+        folder, start = os.path.split(place)
+        folder = root / folder
+        for name in os.listdir(folder) if os.path.isdir(folder) else ():
+            if name.startswith(start) and not _skipped(folder / name):
+                yield from _walk(folder / name)
 
 
 def _skipped(path):
@@ -165,23 +160,27 @@ def _skipped(path):
 
 
 def _walk(path):
-    """A file, or all files in a folder, also in the folders that it links."""
-    todo = [(path, ())]
+    """A file, or all files in a folder, also in folders that it links.
+
+    A folder that is there twice counts once with its files, and then with its name.
+    """
+    todo, seen = [path], set()
     while todo:
-        path, above = todo.pop()
+        path = todo.pop()
         if not os.path.isdir(path):
             if os.path.isfile(path):
                 yield path
             continue
-        if (real := os.path.realpath(path)) in above:
-            continue  # a link back to where we were
+        real = os.path.realpath(path)
         try:
-            names = os.listdir(path)
+            names = sorted(os.listdir(path), reverse=True)
         except OSError:
+            names = None
+        if names is None or real in seen:
             yield path
             continue
-        inside = [Path(path, name) for name in names]
-        todo += [(file, (*above, real)) for file in inside if not _skipped(file)]
+        seen.add(real)
+        todo += [file for name in names if not _skipped(file := Path(path, name))]
 
 
 def _sha256(file, known):
@@ -193,7 +192,7 @@ def _sha256(file, known):
                     whole.update(part)
             known[file] = "sha256:" + whole.hexdigest()
         except OSError:
-            known[file] = GONE
+            known[file] = NOT_READ
     return known[file]
 
 

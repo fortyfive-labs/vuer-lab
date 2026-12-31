@@ -1,7 +1,10 @@
 """Read a task from a folder: ``instruction.md`` and the code that scores it."""
 
 import importlib.util
+from contextlib import suppress
 from pathlib import Path
+
+from vuer_env import task_card
 
 from . import scoring as new
 from .providers import Task, TaskProvider
@@ -39,7 +42,8 @@ def load_module(path: Path):
 def load_task(folder, *, verifier=None, scoring=None):
     """Return the ``(provider, verifier)`` pair of a task folder.
 
-    ``instruction.md`` is the text the policy receives. ``score.py`` defines
+    ``instruction.md`` is the text the policy receives, with the ``VARIABLES`` of
+    ``verifier.py`` filled in (``vuer_env.task_card``). ``score.py`` defines
     ``Score``, which writes numbers to a ledger after every step, and
     ``verifier.py`` defines ``verify(ledger)``, which judges them at the end.
     Pass ``scoring`` to take both from another folder. ``Score.needs`` names the
@@ -54,7 +58,7 @@ def load_task(folder, *, verifier=None, scoring=None):
     optional too. Only the ``oracle`` agent reads it, never the verifier.
     """
     folder = Path(folder).resolve(strict=True)
-    instruction = (folder / "instruction.md").read_text(encoding="utf-8").strip()
+    instruction = task_card.instruction(folder).strip()
     if not instruction:
         raise ValueError(f"{folder / 'instruction.md'} is empty")
     if verifier is None and (scoring is not None or (folder / new.SCORE).is_file()):
@@ -88,4 +92,7 @@ def _load_verifier(folder, code):
     checks = getattr(load_module(code.resolve()), "Verifier", None)
     if not callable(checks):
         raise TypeError(f"{code} must define Verifier")
-    return checks()
+    judge = checks()
+    with suppress(AttributeError, TypeError):  # the record says where it is from
+        judge._file = code.resolve()
+    return judge

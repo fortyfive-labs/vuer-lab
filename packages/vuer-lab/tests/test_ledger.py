@@ -21,6 +21,7 @@ from test_open_env import ENV, OpenEnv
 from test_open_env import VERIFIER as VERIFIER_THAT_WATCHES
 from vuer_env.vector import SyncVecEnv
 
+from vuer_lab.agents import instruction
 from vuer_lab.bundles import _remember, open_env, open_task, task_env
 from vuer_lab.cli import main
 from vuer_lab.config import check_seeds, draw_seeds
@@ -827,6 +828,18 @@ class Tested(Tasks):
         room.write_text("<other/>")
         self.differ(first, self.tested(), "files")
 
+    def test_folders_that_link_each_other(self):
+        for name in "abcdefghij":
+            (self.env.parent / name).mkdir()
+            (self.env.parent / name / "file").write_text(name)
+            for other in "abcdefghij".replace(name, ""):
+                (self.env.parent / name / other).symlink_to(self.env.parent / other)
+        first, began = self.tested(), time.monotonic()
+        self.differ(first, self.tested())
+        self.assertLess(time.monotonic() - began, 5)
+        (self.env.parent / "j/file").write_text("changed")
+        self.differ(first, self.tested(), "files")
+
     def test_a_run_in_a_folder_that_the_task_uses(self):
         run_evaluation(self.open(), "nop", [0], out=self.env.parent)
         first = self.tested()
@@ -848,8 +861,14 @@ class Tested(Tasks):
 
         folder = self.root / "tasks/cube-lift"
         provider, verifier = load_task(folder)
+        pinned = self.root / "pinned.py"
+        pinned.write_text(
+            "from vuer_lab.tasks.scoring import Scoring as Base\n\n\n"
+            "class Verifier:\n    validate = reset = check = Base.validate\n"
+        )
         for judge, place in (
             (verifier, "tasks/cube-lift/tests/verifier.py"),
+            (load_task(folder, verifier=pinned)[1], "pinned.py"),
             (Always(True), "given"),
         ):
             env = open_env(
@@ -1303,6 +1322,21 @@ class Handout(Tasks):
         (self.folder / "instruction.md").write_text("[a](missing.txt)")
         text = self.cli("handout", self.root / "other", code=2)
         self.assertIn("links missing.txt, which is not a file", text)
+
+    def test_the_agent_and_the_policy_get_the_limits_filled_in(self):
+        (self.folder / "instruction.md").write_text("Raise it by {{height}}.\n")
+        code = self.folder / "verifier.py"
+        code.write_text(code.read_text() + '\nVARIABLES = {"height": "5 cm"}\n')
+        env = self.open()
+        env.reset(seed=0)
+        self.assertEqual(env.commands["instruction"], "Raise it by 5 cm.")
+        self.assertEqual(instruction(env), "Raise it by 5 cm.")
+        self.cli("handout", self.root / "handout")
+        told = self.root / "handout/tasks/cube-raise/instruction.md"
+        self.assertEqual(told.read_text(), "Raise it by 5 cm.\n")
+        code.write_text(code.read_text().replace('height"', 'other"'))
+        with self.assertRaisesRegex(ValueError, "No value for height"):
+            self.open()
 
     def test_names_that_are_never_for_the_agent(self):
         names = (
