@@ -1,0 +1,90 @@
+# Publish vuer-lab to PyPI when a commit of main is pushed to `publish-production`:
+#
+#   git push origin <commit of main>:refs/heads/publish-production
+#
+# PyPI trusts exactly this file name in fortyfive-labs/vuer-lab, running in the
+# `pypi` environment (Trusted Publishing), so there is no token to keep. After
+# renaming one of them, change the publisher on PyPI too.
+name: Release
+
+on:
+  push:
+    branches: [publish-production]
+
+# Never cancel an upload: a file on PyPI can never be replaced.
+concurrency:
+  group: vuer-lab-pypi-release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  UV_TORCH_BACKEND: cpu
+
+jobs:
+  # Tests and the build run without the right to publish.
+  build:
+    name: Test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: The commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: The version is new
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("packages/vuer-lab/pyproject.toml", "rb"))["project"]["version"])')
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/vuer-lab/$version/json")
+          [ "$status" = 404 ] || { echo "vuer-lab $version is on PyPI already (HTTP $status)" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: uv build --out-dir dist packages/vuer-lab
+      # With vuer-env from PyPI, as users get it, and not from this checkout.
+      - name: The installed package works, first without PyTorch
+        run: |
+          uv venv --python 3.12
+          wheel=$(ls dist/vuer_lab-*.whl)
+          uv pip install "$wheel[eval,record]" mujoco pytest
+          .venv/bin/python -I -c 'from importlib.util import find_spec; assert not find_spec("torch")'
+          cd packages/vuer-lab/tests
+          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,open_env,policy_process,agents}.py \
+            test_{remote_policy,serve_task,task_providers,task_recording,record}.py
+          cd ../../..
+          uv pip install "$wheel[train]"
+          cd packages/vuer-lab/tests
+          ../../../.venv/bin/python -m pytest -q .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish ${{ needs.build.outputs.version }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/vuer-lab/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          print-hash: true
