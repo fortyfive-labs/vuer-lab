@@ -17,6 +17,7 @@ from .episodes import run_seed
 from .policy_process import PolicyProcess
 from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
+from .tested import describe_files, files_digest
 
 LEDGER, REWARD_FILE = "ledger", "reward.txt"
 
@@ -179,6 +180,8 @@ def run_evaluation(
     context = {**(context or {}), "task": name, **_describe(env, policy)}
     if dash and out is None:
         raise ValueError("--dash needs --out: the ledger keeps the address of each run")
+    if out is not None:
+        context |= describe_files(host)
     save_curves = dash_episodes(dash, name, len(seeds)) if dash else None
     record = None if out is None else _Record(out, name, seeds, context)
     results, stopped = [], None
@@ -271,6 +274,22 @@ def verify_run(out, verify, task: str | None = None) -> list[dict]:
                 }
             )
     return results
+
+
+def changed_scoring(out, folder) -> list[str]:
+    """What has changed in the folder with the scoring code since the run, in words."""
+    created = next(_events(Path(out) / LEDGER / "events.jsonl"))
+    then, folder = created["snapshot"]["trials"][0]["context"], Path(folder)
+    changed = []
+    if then.get("score") != _digest(folder / SCORE):
+        changed.append(
+            f"{SCORE} has changed since the run, so the numbers are from the earlier one"
+        )
+    if then.get("verifier") != _digest(folder / VERIFIER):
+        changed.append(f"{VERIFIER} has changed since the run")
+    if not changed and then.get("scoring_files") not in (None, files_digest(folder)):
+        changed.append(f"A file beside {VERIFIER} has changed since the run")
+    return changed
 
 
 def upload(out, source: str) -> str:

@@ -488,6 +488,18 @@ policies run, only your user can open it. Afterwards everybody can. If the simul
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
 
+**What was tested** is stored with every start, as its `context`. Two runs with the same values
+were tested with the same files.
+
+| Value | Meaning |
+|---|---|
+| `policy_file`, `policy` | The name and the digest of the policy file |
+| `score`, `verifier`, `scoring_files` | The digests of `score.py` and `verifier.py`, and one over all files in their folder |
+| `bundle_files` | One digest over every file that the task and its env use, also in other bundles |
+| `bundle`, `bundle_hash` | The published version that the files came from, if they did |
+| `bundle_changed` | The files that are not as published, with the added and the missing ones. `[]` if all are |
+| `packages` | The versions of `vuer-lab`, `vuer-env` and `mujoco` |
+
 **Show it in DreamLake, from your own computer.** This makes the private Source if there is
 none. It needs the `dl` command and a login.
 
@@ -521,7 +533,8 @@ also stores its origin as parameters: the DreamLake run, the repository, the com
 GitHub run.
 
 **Judge a finished run again** after you change `verifier.py`. This takes no simulation and
-changes no file. It says which verdicts differ from the run.
+changes no file. It says which verdicts differ from the run, and whether `score.py`,
+`verifier.py` or a file beside them has changed since.
 
 ```sh
 vuer-lab --bundle . --task cube-lift verify runs/1

@@ -244,8 +244,11 @@ class Runs(Tasks):
         rule.write_text(rule.read_text().replace("LIMIT_M = 0.5", "LIMIT_M = 0.95"))
         text = self.cli("verify", out)
         self.assertIn("seed 0: failed  (was passed)  not_held", text)
-        self.assertIn("2 verdicts differ from the run", text)
+        self.assertIn("2 verdicts differ from the run\nverifier.py has changed", text)
         self.assertEqual((out / "ledger/events.jsonl").read_bytes(), before)
+        score = self.folder / "score.py"
+        score.write_text(score.read_text() + "# new\n")
+        self.assertIn("so the numbers are from the earlier one", self.cli("verify", out))
 
     def test_the_folder_is_ready_for_dreamlake_and_one_command_uploads_it(self):
         out = self.root / "run"
@@ -545,6 +548,117 @@ class Runs(Tasks):
         self.root.chmod(0o755)
         results = run_evaluation(self.open(), spy, [0, 1], out=out)
         self.assertEqual([r["reason"] for r in results], [None, None])
+
+
+@STORED
+class Tested(Tasks):
+    """What the ledger tells about the files that a score depends on."""
+
+    def context(self, **options):
+        self.number = getattr(self, "number", 0) + 1
+        out = self.root / f"runs/{self.number}"
+        run_evaluation(self.open(**options), "oracle", [0, 1], out=out)
+        trials = json.loads((out / "ledger/eval.json").read_text())["trials"]
+        self.assertEqual(trials[0]["context"], trials[1]["context"])
+        return trials[0]["context"]
+
+    def publish(self, **index):
+        """Write the index that ``dl bundle pull`` leaves beside the files."""
+        from blake3 import blake3
+
+        def files(folder):
+            for path in sorted(folder.rglob("*")):
+                parts = path.relative_to(folder).parts
+                if path.is_file() and parts[0] not in (".dreamlake", "runs"):
+                    if "__pycache__" not in parts:
+                        name = "blake3:" + blake3(path.read_bytes()).hexdigest()
+                        yield {"path": "/".join(parts), "hash": name}
+
+        ref = ".dreamlake/refs/lab/room@1"
+        index = {
+            "ref": "lab/tasks@3#cube-raise",
+            "rootHash": "blake3:root",
+            "effectiveHash": "blake3:all",
+            "parts": [
+                {"dir": "", "files": list(files(self.root))},
+                {"dir": ref, "files": list(files(self.root / ref))},
+            ],
+        } | index
+        path = self.root / ".dreamlake/bundle-index.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(index))
+
+    def test_every_file_that_a_score_depends_on_counts(self):
+        ref = self.root / ".dreamlake/refs/lab/room@1"
+        ref.mkdir(parents=True)
+        (ref / "room.xml").write_text("<mujoco/>")
+        self.bundle.entries["bench"]["deps"] = {"lab/room@1#room": {}}
+        self.bundle.save()
+        (self.folder / "answers.txt").write_text("0.9")
+        first = self.context()
+        self.assertEqual(self.context(), first)
+        self.assertNotIn("bundle", first)
+        self.assertIn("vuer-lab", first["packages"])
+        same = self.root / "tasks/cube-lift/instruction.md"  # of another task
+        same.write_text("Something else.")
+        (self.root / "notes.md").write_text("Not used by any entry.")
+        self.assertEqual(self.context(), first)
+        for file, changes in (
+            (self.root / "envs/bench/env.py", {"bundle_files"}),
+            (ref / "room.xml", {"bundle_files"}),
+            (self.folder / "answers.txt", {"bundle_files", "scoring_files"}),
+        ):
+            with self.subTest(file=file.name):
+                before = file.read_text()
+                file.write_text(before + "\n")
+                now = self.context()
+                self.assertEqual({key for key in now if now[key] != first[key]}, changes)
+                file.write_text(before)
+                self.assertEqual(self.context(), first)
+
+    def test_the_published_version_and_what_differs_from_it(self):
+        ref = self.root / ".dreamlake/refs/lab/room@1"
+        ref.mkdir(parents=True)
+        (ref / "room.xml").write_text("<mujoco/>")
+        env, extra = self.root / "envs/bench/env.py", self.folder / "extra.py"
+        self.publish()
+        found = self.context()
+        self.assertEqual(found["bundle"], "lab/tasks@3#cube-raise")
+        self.assertEqual(found["bundle_hash"], "blake3:all")
+        self.assertEqual(found["bundle_changed"], [])
+        env.write_text(env.read_text() + "\n")
+        (ref / "room.xml").write_text("<other/>")
+        extra.write_text("")
+        (self.folder / "figures/fail.png").unlink()
+        changed = [
+            ".dreamlake/refs/lab/room@1/room.xml",
+            "envs/bench/env.py",
+            "tasks/cube-raise/extra.py",
+            "tasks/cube-raise/figures/fail.png",
+        ]
+        self.assertEqual(self.context()["bundle_changed"], changed)
+        for number in range(30):
+            (self.folder / f"extra-{number:02}.txt").write_text("")
+        names = self.context()["bundle_changed"]
+        self.assertEqual((len(names), names[-1]), (21, "and 14 more"))
+
+    def test_what_a_lazy_bundle_has_not_fetched_did_not_change(self):
+        self.publish(lazy=True)
+        (self.folder / "figures/fail.png").unlink()
+        self.assertEqual(self.context()["bundle_changed"], [])
+
+    def test_scoring_from_another_folder(self):
+        other = self.root / "other"
+        other.mkdir()
+        for name in ("score.py", "verifier.py"):
+            (other / name).write_text((self.folder / name).read_text())
+        own, given = self.context(), self.context(scoring=other)
+        self.assertEqual(own["verifier"], given["verifier"])
+        self.assertEqual(own["bundle_files"], given["bundle_files"])
+        self.assertNotEqual(own["scoring_files"], given["scoring_files"])
+        (other / "limits.json").write_text("{}")
+        text = self.cli("verify", self.root / "runs/2", "--scoring", other)
+        self.assertIn("A file beside verifier.py has changed since the run", text)
 
 
 class Handout(Tasks):

@@ -245,7 +245,7 @@ def serve_a_policy(args):
 def verify_again(args):
     """Run ``verify``: judge a finished run from its ledger, without the simulation."""
     from .bundles import task_folder
-    from .runs import verify_run
+    from .runs import changed_scoring, verify_run
     from .tasks.folders import load_scoring
 
     if not args.bundle:
@@ -257,6 +257,8 @@ def verify_again(args):
     _print_total(results)
     changed = sum(result["verdict"] != result["before"] for result in results)
     print(f"{changed} verdicts differ from the run")
+    for text in changed_scoring(args.run, args.scoring or folder):
+        print(text)
 
 
 def upload_run(args):

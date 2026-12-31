@@ -4,12 +4,21 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from vuer_env.registry import register
 
 from .tasks import TaskRegistry, load_task
 from .tasks.folders import has_scoring, load_module
 from .tasks.providers import ClientView
+
+
+class Checkout(NamedTuple):
+    """Where an environment was opened from. Its ``bundle`` attribute holds this."""
+
+    root: Path
+    env: str | None  # the entry
+    task: str | None  # the entry, or None for the task that the environment has selected
 
 
 def _read_bundle(root: Path):
@@ -170,12 +179,14 @@ def open_env(root, env: str | None = None, *, task: str | None = None, tasks=Non
         raise TypeError(f"{path} must define make_scene()")
     scene, robot = make_scene()
     try:
-        return registry.make(
+        opened = registry.make(
             {"task": task}, scene=scene, robot=robot, verifiers=verifiers
         )
     except Exception:
         scene.close()
         raise
+    getattr(opened, "unwrapped", opened).bundle = Checkout(root, env, None)
+    return opened
 
 
 def open_task(root, task: str | None = None, *, env: str | None = None, scoring=None):
@@ -184,7 +195,7 @@ def open_task(root, task: str | None = None, *, env: str | None = None, scoring=
     ``scoring`` is a folder with the ``score.py`` and ``verifier.py`` to use instead of
     the task's own.
     """
-    _, _, entries = _read_bundle(root)
+    root, index, entries = _read_bundle(root)
     if any(entry["kind"] == "env" for entry in entries.values()):
         given = {}
         if scoring is not None:
@@ -195,7 +206,10 @@ def open_task(root, task: str | None = None, *, env: str | None = None, scoring=
         raise ValueError("Only a task written as text can take another scoring")
     from .training import open_env as open_registered
 
-    return open_registered(register_bundle(root, task)[0])
+    opened = open_registered(register_bundle(root, task)[0])
+    name = _select(entries, index, "task", task and task_name(root, task))
+    getattr(opened, "unwrapped", opened).bundle = Checkout(root, None, name)
+    return opened
 
 
 def open_task_for_clients(root, task: str, *, env: str | None = None):
