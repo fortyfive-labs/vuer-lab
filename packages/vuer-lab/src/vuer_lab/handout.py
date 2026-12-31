@@ -6,6 +6,8 @@ import shutil
 from pathlib import Path
 from urllib.parse import unquote
 
+from vuer_env import task_card
+
 from .bundles import _read_bundle, task_env, task_folder, task_name
 
 # A file or folder with such a name tells how the task is judged, in any case.
@@ -54,7 +56,7 @@ def check_instruction(folder: Path):
 
 def linked_files(folder: Path, *, needed=True) -> list[Path]:
     """The files in the task's folder that ``instruction.md`` links, relative to it."""
-    text = (folder / "instruction.md").read_text(encoding="utf-8")
+    text = task_card.instruction(folder)
     text = re.sub(r"(```|~~~).*?\1|`[^`\n]*`", "", text, flags=re.DOTALL)  # not code
     links = re.findall(r"\]\(\s*(<[^>\n]+>|[^)\s]+)", text)
     links += re.findall(r"^ {0,3}\[[^\]]+\]:\s*(<[^>\n]+>|\S+)", text, re.MULTILINE)
@@ -121,7 +123,11 @@ def _fill(root, entries, task, folder, env, out):
     told = out / folder.relative_to(root)
     told.mkdir(parents=True)
     # Only what it links: a picture of a failed attempt would give the rule away.
-    for file in (Path("instruction.md"), *linked_files(folder)):
+    # The values of its variables are in verifier.py, which stays here, so fill them in.
+    (told / "instruction.md").write_text(
+        task_card.instruction(folder), encoding="utf-8"
+    )
+    for file in linked_files(folder):
         (told / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(folder / file, told / file)
 
