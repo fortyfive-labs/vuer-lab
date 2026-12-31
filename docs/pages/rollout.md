@@ -3,7 +3,7 @@
 Install Vuer Env, Vuer Lab, and the simulator provider in the same Python environment. Use the checkout's Vuer Lab package for the API documented here.
 
 ```sh
-uv pip install . ./packages/vuer-lab
+uv pip install . './packages/vuer-lab[train]'
 python packages/vuer-lab/examples/rollout.py <simulator-id> <checkpoint>
 ```
 

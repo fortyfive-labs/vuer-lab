@@ -7,7 +7,8 @@ description: Train or evaluate Vuer Lab policies in registered simulators, inclu
 
 Start with the Vuer Env checkout and read `packages/vuer-lab/README.md` and
 `packages/vuer-lab/examples/rollout.py`. Install the checkout's `vuer-env` and
-`vuer-lab` packages plus the simulator provider in the same Python environment.
+`vuer-lab[train]` packages plus the simulator provider in the same Python
+environment. Without `[train]` there is no PyTorch, which checkpoints need.
 A released wheel might predate the native rollout API.
 
 - For one episode, use the Python example. Set `num_envs=1` and

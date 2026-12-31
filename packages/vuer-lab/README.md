@@ -10,8 +10,9 @@ python -m pip install vuer-lab            # tasks, evaluation, serving, recordin
 python -m pip install 'vuer-lab[train]'   # also training, and running a trained policy.pt
 ```
 
-Only `train` installs PyTorch. Up to version 0.2.5 it was always installed, so add `[train]` when
-you upgrade a machine that trains.
+Only `train` installs PyTorch. Up to version 0.2.5 it was always installed. When you upgrade, add
+`[train]` if you train, or if your policy file imports `torch`: without it, every episode of such a
+policy fails with `policy_error`.
 
 To install both packages from source, run `uv pip install . './packages/vuer-lab[train]'` from the
 repository root.
