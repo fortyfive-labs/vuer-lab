@@ -667,8 +667,10 @@ with PolicyProcess("policy.py") as policy:
 
 **Run the scorer as root in a Linux container** to score a policy you do not trust. The
 policy then runs as user 10001, who has no rights, and everything it leaves running is
-ended after each episode. That user must be able to open Python and its packages.
-Policies that run at the same time each need their own `user`.
+ended after each episode, also when the scorer is the first process of the container. If
+something cannot be ended, that episode counts as failed, and the next one runs as another
+user. That user must be able to open Python and its packages. Policies that run at the
+same time each need their own `user`.
 
 Without root, and on macOS, the policy runs as you. It is only kept out of the scorer's
 memory, and a warning says so. Windows is not supported.
@@ -683,7 +685,9 @@ This is what you still have to take care of:
 - **Network.** It can use the container's network. Start the container without one.
 - **Notes.** It can save files in `/tmp` and read them in the next episode. Use one
   container per episode if that matters.
-- **Computer time, memory and disk.** Limit them on the container.
+- **Computer time, memory, disk and the number of processes.** Limit them on the container.
+  If a policy fills the memory, the system may end the scorer. Then the run is over, and
+  `reward.txt` says 0.
 
 A step costs about 0.1 ms more than a direct call, or 2 ms with a 480×640 colour image.
 Starting and ending a policy takes about 0.1 s, plus what it imports.
