@@ -6,9 +6,12 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import warnings
+from contextlib import nullcontext
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -512,22 +515,88 @@ class AsRoot(Files):
         self.assertEqual(policy_process._programs(10001), [])
 
     def test_programs_that_cannot_be_ended_cost_one_episode(self):
-        stuck, look = [], policy_process._programs
-        policy = PolicyProcess(self.write(ECHO))
+        # Every signal but one fails, as with a program that waits for a broken disk.
+        works = policy_process._KILL
+        fails = works.replace("os.kill(-1, 9)", "pass")
+        everything = policy_process._End.everything
 
-        def programs(user, *, ended=False):
-            return stuck if user == 10001 and not ended else look(user, ended=ended)
+        def soon(end, policy=None, seconds=10):
+            everything(end, policy, seconds=0.2)
 
-        clock = SimpleNamespace(monotonic=iter(range(0, 9999, 6)).__next__, sleep=id)
-        with patch.object(policy_process, "_programs", programs):
-            with self.assertRaisesRegex(PolicyError, "cannot be ended"), policy:
-                stuck.append(1)
-                late = patch.object(policy_process, "time", clock)
-                late.start()
-                self.addCleanup(late.stop)
-            late.stop()
-            with policy:  # the next one is another user
-                self.assertEqual((policy(1), policy.user), (1, 10002))
+        for script, quick in ((fails, soon), (works, everything)):
+            with (
+                patch.object(policy_process, "_KILL", script),
+                patch.object(policy_process._End, "everything", quick),
+            ):
+                users = []
+                for _ in range(2):  # each episode has a copy, as in an evaluation
+                    policy = copy(PolicyProcess(self.write(policy_of(HELPERS))))
+                    failed = self.assertRaisesRegex(PolicyError, "cannot be ended")
+                    with failed if script == fails else nullcontext(), policy:
+                        policy(None)
+                        users.append(policy.user)
+            self.assertEqual(users, [10001, 11001] if script == fails else [10001] * 2)
+        self.assertEqual(policy_process._STUCK, set())
+        for user in (10001, 11001):
+            self.assertEqual(policy_process._programs(user), [])
+
+    def test_an_error_of_the_simulation_stays_one(self):
+        everything = policy_process._End.everything
+
+        def fails(end, policy=None, seconds=10):
+            everything(end, policy, seconds)
+            raise PolicyError("The policy left programs that cannot be ended")
+
+        with patch.object(policy_process._End, "everything", fails):
+            for error in (ZeroDivisionError, KeyboardInterrupt):
+                with self.assertRaises(error), PolicyProcess(self.write(ECHO)):
+                    raise error
+
+    def test_policies_that_end_at_the_same_time(self):
+        # The first thread of each program is over, so it looks ended while it runs.
+        half = """
+            import ctypes, threading
+            if os.fork() == 0:
+                os.setsid()
+                threading.Thread(target=time.sleep, args=(600,)).start()
+                ctypes.CDLL(None).syscall({"x86_64": 60}.get(os.uname().machine, 93), 0)
+            time.sleep(0.05)
+        """
+        users, file = range(10001, 10005), self.write(policy_of(half))
+        for _ in range(5):
+            policies = [PolicyProcess(file, user=user) for user in users]
+            for policy in policies:
+                policy.__enter__()(None)
+                self.assertEqual(len(policy_process._programs(policy.user)), 2)
+            ends = [threading.Thread(target=p.close, daemon=True) for p in policies]
+            for end in ends:
+                end.start()
+            for end in ends:
+                end.join(5)
+            self.assertFalse(any(end.is_alive() for end in ends))
+            self.assertFalse(any(map(policy_process._programs, users)))
+
+    def test_somebody_ends_the_process_that_ends_them(self):
+        with PolicyProcess(self.write(policy_of(HELPERS))) as policy:
+            policy(None)
+            policy._end._process.kill()
+        self.assertEqual(policy_process._programs(10001), [])
+
+    def test_shared_memory_does_not_outlive_the_policy(self):
+        body = """
+            import ctypes
+            for _ in range(3):
+                assert ctypes.CDLL(None).shmget(0, 4096, 0o1600) >= 0
+        """
+
+        def segments():
+            lines = Path("/proc/sysvipc/shm").read_text().splitlines()[1:]
+            return [line for line in lines if " 10001 " in line]
+
+        with PolicyProcess(self.write(policy_of(body))) as policy:
+            policy(None)
+            self.assertEqual(len(segments()), 3)
+        self.assertEqual(segments(), [])
 
     def test_a_user_that_is_busy_is_refused(self):
         other = subprocess.Popen(["sleep", "60"], user=10002)

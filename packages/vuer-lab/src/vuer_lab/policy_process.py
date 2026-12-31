@@ -85,10 +85,8 @@ class PolicyProcess:
                 f"Use policy_for(env, {str(self.file)!r}) to run this agent"
             )
         self._root = _separate_user()
-        if self._root and _programs(self.user):
-            raise RuntimeError(
-                f"User {self.user} already runs programs. Pass another ID as user="
-            )
+        if self._root:
+            self.user = _free_user(self.user)
         self._folder = Path(tempfile.mkdtemp(prefix="policy-"))
         try:
             if self._root:
@@ -103,7 +101,8 @@ class PolicyProcess:
                 raise RuntimeError(self._cannot_start(error)) from error
             self._ask(self._given, self.load_s)
         except BaseException:
-            self.close()
+            with suppress(PolicyError):  # the first reason counts
+                self.close()
             raise
         return self
 
@@ -113,11 +112,16 @@ class PolicyProcess:
         try:
             return self._ask({"observation": observation}, self.answer_s).get("action")
         except PolicyError:
-            self.close()  # a late answer must not be taken for the next one
+            with suppress(PolicyError):
+                self.close()  # a late answer must not be taken for the next one
             raise
 
-    def __exit__(self, *_):
-        self.close()
+    def __exit__(self, kind, *_):
+        try:
+            self.close()
+        except PolicyError:
+            if kind is None:  # an error of the simulation must stay one
+                raise
 
     def _start(self):
         folder, home = self._folder, self._folder / "home"
@@ -241,15 +245,10 @@ class PolicyProcess:
                     os.killpg(self._process.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass  # nothing is left of its process group
-                if self._end is not None:
-                    try:
-                        self._end.everything(self._process)
-                    except PolicyError:  # its episode fails, and the next one goes on
-                        self.user = next(
-                            i for i in count(self.user + 1) if not _programs(i)
-                        )
-                        raise
-                self._process.wait()
+                if self._end is None:
+                    self._process.wait()
+                else:
+                    self._end.everything(self._process)
         finally:
             if self._end is not None:
                 self._end.close()
@@ -315,9 +314,12 @@ def _programs(user, *, ended=False):
                 continue  # it has just gone
             status = dict(line.split(":\t", 1) for line in lines if ":\t" in line)
             state = status.get("State", "X")[0]
+            # With its first thread over a program looks ended while the others still run.
+            over = state in "ZX" and status.get("Threads", "1") in "01"
             ours = state == "Z" and int(status["PPid"]) == os.getpid()
-            wanted = ours if ended else state not in "ZX"
-            if wanted and str(user) in status["Uid"].split():
+            if (over and ours if ended else not over) and (
+                str(user) in status["Uid"].split()
+            ):
                 found.append(int(folder.name))
     return found
 
@@ -326,10 +328,10 @@ def _programs(user, *, ended=False):
 # a program that keeps starting itself again. This process takes the user's rights to
 # send signals and nothing more, and a real ID of its own, so the user cannot stop it.
 _KILL = """
-import os, sys
+import ctypes, os, sys
 user, spare = map(int, sys.argv[1:])
 os.setresuid(spare, user, 0)  # is it allowed to?
-os.setresuid(0, 0, 0)
+os.setresuid(spare, 0, 0)
 os.write(1, b"1")
 os.read(0, 1)
 os.setresuid(spare, user, 0)
@@ -337,7 +339,27 @@ try:
     os.kill(-1, 9)
 except ProcessLookupError:
     pass  # nothing is left, as when the scorer is the first process of a container
+# Shared memory (System V) belongs to no program, so it stays until somebody removes it.
+if os.path.exists("/proc/sysvipc/shm"):
+    names, *rows = map(str.split, open("/proc/sysvipc/shm"))
+    for row in (dict(zip(names, row)) for row in rows):
+        if str(user) in (row["uid"], row["cuid"]):
+            ctypes.CDLL(None).shmctl(int(row["shmid"]), 0, None)
 """
+
+_STUCK = set()  # users with programs that could not be ended
+
+
+def _free_user(user):
+    """This user, or another one while programs of an earlier policy cannot be ended."""
+    for stuck in tuple(_STUCK):  # perhaps they can now, and then they give up their room
+        with suppress(OSError, RuntimeError):
+            _End(stuck).everything(seconds=1)
+    if user in _STUCK:
+        return next(i for i in count(user + 1000) if not _programs(i))
+    if _programs(user):
+        raise RuntimeError(f"User {user} already runs programs. Pass another ID as user=")
+    return user
 
 
 class _End:
@@ -354,18 +376,20 @@ class _End:
         self._start()
 
     def _start(self):
-        user = self.user
-        spare = next(i for i in range(64999, 1, -1) if i != user and not _programs(i))
+        # Two users that end at the same time need two of these IDs: whoever has one can
+        # end every process that has it.
+        first = (self.user + 30000) % 60000 + 100
+        spare = next(i for i in count(first) if i != self.user and not _programs(i))
         self._process = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _KILL, str(user), str(spare)],
+            [sys.executable, "-I", "-S", "-c", _KILL, str(self.user), str(spare)],
             cwd="/", bufsize=0, start_new_session=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         )  # fmt: skip
         if self._process.stdout.read(1) != b"1":
             self.close()
             raise RuntimeError(
-                f"The scorer cannot end the programs of user {user}. As root it needs the "
-                "rights to change its user and to end programs (CAP_SETUID and CAP_KILL)"
+                f"The scorer cannot end the programs of user {self.user}. As root it needs "
+                "the rights to change its user and to end programs (CAP_SETUID and CAP_KILL)"
             )
 
     @staticmethod
@@ -380,34 +404,37 @@ class _End:
         set_child_subreaper = 36
         ctypes.CDLL(None).prctl(set_child_subreaper, 1, 0, 0, 0)
 
-    def everything(self, policy, seconds=10.0):
-        """End what the user runs, also what left the policy's process group."""
-        for again in (False, True):
-            if again:
-                self.close()
-                try:
-                    self._start()  # the kernel may have ended the first one
-                except OSError:
-                    break  # there is no room
-            self.close()
-            deadline = time.monotonic() + seconds
-            while _programs(self.user) and time.monotonic() < deadline:
-                time.sleep(0.001)  # they have the signal, and end as soon as they can
-            if not _programs(self.user):
-                policy.wait()
-                while ended := _programs(self.user, ended=True):
-                    for process in ended:
-                        os.waitpid(process, 0)
-                return
-        raise PolicyError("The policy left programs that cannot be ended")
+    def everything(self, policy=None, seconds=10.0):
+        """End what the user runs, also what left the policy's process group.
 
-    def close(self):
-        """Let it do its work, and end it."""
+        Raises ``PolicyError`` if something is still there after this time.
+        """
+        deadline = time.monotonic() + seconds
+        worked = self.close()
+        while _programs(self.user) and time.monotonic() < deadline:
+            if not worked:  # somebody ended it before it could
+                with suppress(OSError, RuntimeError):
+                    self._start()
+                    worked = self.close()
+            time.sleep(0.001)  # they have the signal, and end as soon as they can
+        if _programs(self.user):
+            _STUCK.add(self.user)
+            raise PolicyError("The policy left programs that cannot be ended")
+        _STUCK.discard(self.user)
+        if policy is not None:
+            policy.wait()
+        while ended := _programs(self.user, ended=True):
+            for process in ended:
+                with suppress(ChildProcessError):  # somebody else has collected it
+                    os.waitpid(process, 0)
+
+    def close(self) -> bool:
+        """Let it do its work, and say whether it did."""
         try:
             self._process.communicate(b"1", timeout=10)
         except (subprocess.TimeoutExpired, ValueError):  # stuck, or closed before
             self._process.kill()
-            self._process.wait()
+        return self._process.wait() == 0
 
 
 def _frame(message):
