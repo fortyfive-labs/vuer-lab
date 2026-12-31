@@ -217,9 +217,9 @@ class PolicyProcess:
     def can_reach(self, files) -> list[tuple[str, Path, Path]]:
         """Which of these files the policy could read or replace, and by which path.
 
-        A process tries it as the policy's user. ``"read"`` names the file itself,
-        ``"owns"`` what the user owns of it, and ``"replace"`` the folder that the user
-        may write to. Without root the policy is the same user as the scorer, so this is
+        A process tries it as the policy's user. ``"owns"`` names what the user owns of
+        the path, ``"read"`` the file itself, and ``"replace"`` the file or the folder that
+        the user may write to. Without root the policy is the same user as the scorer, so this is
         for a scorer that is root on Linux.
         """
         names = {os.fsencode(file): file for file in files}
@@ -317,33 +317,44 @@ def _programs(user):
 
 
 _REACH = """
-import os, sys
+import os, stat, sys
 known = {}
 
-def holds(path):  # whoever owns a folder can open it, whatever its rights say now
+def holds(path):
     try:
         about = os.stat(path)
     except OSError:
-        return b""
-    if about.st_uid == os.getuid():
-        return b"owns"
-    sticky = about.st_mode & 0o1000  # then only the owner of a file may move it
-    writes = os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
-    return b"replace" if writes and not sticky else b""
+        return ()
+    if about.st_uid == os.getuid():  # who can open it, whatever its rights say now
+        return ("owns",)
+    if not stat.S_ISDIR(about.st_mode):
+        return ("writes",) if os.access(path, os.W_OK) else ()
+    if not os.access(path, os.W_OK | os.X_OK):
+        return ()
+    # In a sticky folder only the owner of a file may move it, but anybody can add one.
+    return ("adds",) if about.st_mode & 0o1000 else ("adds", "writes")
 
 def reach(file):
+    path = file
+    paths = [path]
+    while len(path) > 1:
+        path = os.path.dirname(path)
+        paths.append(path)
+    for path in paths:
+        if path not in known:
+            known[path] = holds(path)
+        if "owns" in known[path]:
+            return b"owns", path
     try:
         os.close(os.open(file, os.O_RDONLY | os.O_NONBLOCK))
         return b"read", file
     except OSError:
         pass
-    path = file
-    while len(path) > 1:
-        if path not in known:
-            known[path] = holds(path)
-        if known[path]:
-            return known[path], path
-        path = os.path.dirname(path)
+    for path in paths:
+        if "writes" in known[path]:
+            return b"replace", path
+    if len(paths) > 1 and "adds" in known[paths[1]] and not os.path.lexists(file):
+        return b"replace", paths[1]
 
 for file in filter(None, sys.stdin.buffer.read().split(b"\\0")):
     if found := reach(file):

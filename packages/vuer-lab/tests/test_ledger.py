@@ -619,6 +619,10 @@ class Closed(Tasks):
         self.assertTrue(text.endswith(f"chmod -R go= {self.root}"), text)
         rule.chmod(0o600)
         self.runs()
+        # What is not of the bundle may belong to the system, so there is no command.
+        (self.folder / "manual.txt").symlink_to("/etc/passwd")
+        text = self.refuses("could read /etc/passwd, ", "Put a copy in place of the link")
+        self.assertNotIn("chmod", text)
 
     def test_an_instruction_with_an_odd_link(self):
         with (self.folder / "instruction.md").open("a") as file:
@@ -627,11 +631,19 @@ class Closed(Tasks):
 
     def test_what_the_policy_owns_or_can_replace(self):
         (self.root / "tasks").chmod(0o755)
-        self.folder.chmod(0o000)
-        os.chown(self.folder, 10001, 10001)
-        self.refuses(f"user 10001, who owns {self.folder}, which tells")
+        for mode in (0o755, 0o000):
+            self.folder.chmod(mode)
+            os.chown(self.folder, 10001, 10001)
+            self.refuses(f"user 10001, who owns {self.folder}, which tells")
         os.chown(self.folder, 0, 0)
         self.runs()
+        for path in self.folder.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o600)
+        self.folder.chmod(0o755)
+        rule = self.folder / "verifier.py"
+        rule.chmod(0o622)
+        self.refuses(f"could replace {rule}", f"write to {rule}. ", f"chmod go-w {rule}")
+        self.folder.chmod(0o000)
         (self.root / "tasks").chmod(0o777)
         self.refuses("could replace", f"chmod go-w {self.root / 'tasks'}")
         (self.root / "tasks").chmod(0o1777)  # as /tmp: only the owner may move a file
@@ -645,6 +657,9 @@ class Closed(Tasks):
         self.refuses("could replace", f"chmod go-w {place}", out=place / "new/1")
         (self.root / "link").symlink_to(place)
         self.refuses("could replace", out=self.root / "link/1")
+        place.chmod(0o1777)
+        self.runs(out=place / "in a folder like tmp")
+        self.refuses(f"could replace {place}/ledger", f"go-w {place}", out=place)
         place.chmod(0o755)
         self.runs(out=self.root / "link/1")
         os.chown(place, 10001, 10001)
@@ -673,9 +688,21 @@ class Closed(Tasks):
                 evaluate_episodes(env, self.policy, [0])
 
     def test_the_repository_that_the_task_is_in(self):
-        (self.root / ".git/objects/ab").mkdir(parents=True)
-        self.refuses(f"could read {self.root}/.git/objects", f"go= {self.root}")
-        (self.root / ".git").chmod(0o700)
+        git = self.root / ".git"
+        (git / "objects/ab").mkdir(parents=True)
+        text = self.refuses(f"could read {git}/objects")
+        self.assertTrue(text.endswith(f"chmod -R go= {git}"), text)
+        git.chmod(0o700)
+        self.runs()
+        # A worktree has a file there, which names a folder of the real repository.
+        real = self.root / "real/.git"
+        (real / "worktrees/one").mkdir(parents=True)
+        (real / "worktrees/one/commondir").write_text("../..\n")
+        (real / "objects").mkdir()
+        git.rename(self.root / "old")
+        git.write_text(f"gitdir: {real}/worktrees/one\n")
+        self.refuses(f"could read {real}/objects", f"chmod -R go= {real}")
+        real.chmod(0o700)
         self.runs()
 
     @STORED
@@ -689,6 +716,42 @@ class Closed(Tasks):
         text = self.refuses("an earlier run", out=self.root / "runs/3")
         runs = self.root / "runs"
         self.assertTrue(text.endswith(f"go= {runs}/1 '{runs}/a b'"), text)
+
+    @STORED
+    def test_only_what_a_run_wrote_is_an_earlier_run(self):
+        project, runs = self.root / "project", self.root / "runs"
+        (project / "src").mkdir(parents=True)
+        (project / "src/readme.md").write_text("Everybody may read this.")
+        self.runs(out=project)
+        self.runs(out=runs / "1")
+        # What a policy left there: a link in our run, and a folder like a run.
+        (runs / "1/ledger/etc").symlink_to("/etc")
+        (runs / "1/ledger").chmod(0o755)
+        (runs / "1").chmod(0o755)
+        (runs / "left/ledger").mkdir(parents=True)
+        (runs / "left/ledger/eval.json").write_text("{}")
+        for path in (runs / "left", *(runs / "left").rglob("*")):
+            os.chown(path, 10001, 10001)
+        self.runs(out=runs / "2")
+        self.runs(out=self.root / "3")
+        (runs / "1/ledger/eval.json").chmod(0o644)
+        text = self.refuses("an earlier run", out=runs / "4")
+        self.assertTrue(text.endswith(f"go= {runs}/1"), text)
+
+    @STORED
+    def test_handing_over_does_not_follow_a_link(self):
+        victim, out = self.root / "victim", self.root / "yours/1"
+        victim.write_text("")
+        out.parent.mkdir()
+        os.chown(out.parent, 1234, 1235)
+        env = self.open()
+
+        def leaves_a_link(result):
+            (out / "ledger/link").symlink_to(victim)
+
+        run_evaluation(env, self.policy, [0], out=out, say=leaves_a_link)
+        self.assertEqual(victim.stat().st_uid, 0)
+        self.assertEqual((out / "ledger/link").lstat().st_uid, 1234)
 
     @STORED
     def test_results_belong_to_whoever_owns_the_place(self):
@@ -722,10 +785,10 @@ class Closed(Tasks):
     def test_a_place_that_does_not_allow_another_owner(self):
         out, chown = self.root / "run", os.chown
 
-        def fails(path, *owner):
+        def fails(path, *owner, **options):
             if path.is_relative_to(out):
                 raise PermissionError("not here")
-            chown(path, *owner)
+            chown(path, *owner, **options)
 
         with (
             patch("vuer_lab.runs.os.chown", fails),
