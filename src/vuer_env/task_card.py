@@ -1,16 +1,16 @@
 """The task card: what must be done and when it passes, as plain Markdown with variables.
 
-A task card is two texts in the folder of a task: ``instruction.md`` for whoever does the task, and
-``verifier.md`` for whoever judges it. They need no headings or fields. A limit that the judging code
-uses is a variable in them::
+A task card is two texts in the folder of a task: ``instruction.md`` for whoever does the task,
+and ``verifier.md`` for whoever judges it. They need no headings or fields. A limit that the
+judging code uses is a variable in them::
 
     instruction.md   Leave the box where it is: it may move by less than {{box_moved}}.
     verifier.md      It fails when the box is moved by {{box_moved}} or more.
     verifier.py      VARIABLES = {"box_moved": f"{100 * BOX_MOVED_M:g} cm"}
 
-So the texts and the code cannot give different limits. ``instruction`` and ``read`` return the texts
-with the values filled in. Code in a text stays as it is. ``verifier.py`` is Python that they run: read
-only the folders of tasks that you trust.
+So the texts and the code cannot give different limits. ``instruction`` and ``read`` return the
+texts with the values filled in. Code in a text stays as it is. ``verifier.py`` is Python that
+they run: read only the folders of tasks that you trust.
 """
 
 import importlib.util
@@ -59,7 +59,7 @@ def instruction(folder):
 
 
 def read(folder):
-    """``(instruction, rule)`` filled in. Also fails if a value of ``VARIABLES`` is in neither text."""
+    """``(instruction, rule)`` filled in. Fails if a value of ``VARIABLES`` is in neither."""
     texts = [
         (Path(folder) / file).read_text(encoding="utf-8")
         for file in (INSTRUCTION, RULE)

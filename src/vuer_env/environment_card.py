@@ -1,14 +1,15 @@
 """The environment card: how to run, control and judge one environment ID, in fixed fields.
 
-A card is JSON for programs, and a page with the same content for people. A field is on the card only
-if someone needs it to run, control or judge the environment, and cannot get it from another field.
-``LAYOUT`` lists the fields. A card has all of them and no others (``check``), so a field never names a
-robot, an object or a task. What is special to one environment is a value: a row with a name, such as
-a version, a setting or a task. An environment with nothing to say leaves the list empty, and
-``known_gaps`` says in plain sentences what a reader would miss.
+A card is JSON for programs, and a page with the same content for people. A field is on the
+card only if someone needs it to run, control or judge the environment, and cannot get it from
+another field. ``LAYOUT`` lists the fields. A card has all of them and no others (``check``),
+so a field never names a robot, an object or a task. What is special to one environment is a
+value: a row with a name, such as a version, a setting or a task. An environment with nothing
+to say leaves the list empty, and ``known_gaps`` says in plain sentences what a reader would
+miss.
 
-Let a script fill in a card from the environment itself, and save it with ``write``. ``task_card`` has
-the other card: what must be done, and when it passes.
+Let a script fill in a card from the environment itself, and save it with ``write``.
+``task_card`` has the other card: what must be done, and when it passes.
 """
 
 import json
