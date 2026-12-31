@@ -667,13 +667,14 @@ memory, and a warning says so. Windows is not supported.
 
 This is what you still have to take care of:
 
-- **Files.** The policy can read every file that is open to all users. Give the bundle to
-  root only, with `chmod -R go= FOLDER`. If the bundle is mounted read-only, copy it to a
-  folder of root first. `evaluate` checks this before the first episode. It does not start
-  while the policy could read or replace a file of the task, except `instruction.md` and what
-  that links, the code that scores it, the Git repository these are in, or a run in the folder
-  that `--out` is in. It also refuses an `--out` that everybody may write to. The message says
-  what to change. It cannot know about other copies, or about secrets of your own.
+- **Files.** The policy can read every file that is open to all users. Give the bundle to root
+  only, with `chmod -R go= FOLDER`, or only its `tasks` and `.git` if Python is in it. If the
+  bundle is mounted read-only, copy it to a folder of root first. `evaluate` checks this
+  before the first episode. It does not start while the policy could read or replace a file of
+  the task, except `instruction.md` and what that links, the code that scores it, the Git
+  repository these are in, or a run in the folder that `--out` is in. It also refuses an
+  `--out` that everybody may write to. The message says what to change. It cannot know about
+  other copies, or about secrets of your own.
 - **The command line.** It can read the arguments the scorer was started with, so keep
   seeds and secrets out of them.
 - **Network.** It can use the container's network. Start the container without one.

@@ -724,8 +724,16 @@ class Closed(Tasks):
         git.rename(self.root / "old")
         git.write_text(f"gitdir: {real}/worktrees/one\n")
         self.refuses(f"could read {real}/objects", f"chmod -R go= {real}")
+        git.write_text("gitdir: tasks/../real/.git\n")  # as in a submodule
+        self.refuses(f"could read {real}/objects", f"chmod -R go= {real}")
         real.chmod(0o700)
         self.runs()
+
+    def test_the_advice_leaves_python_open(self):
+        (self.root / "tasks").chmod(0o755)
+        with patch("vuer_lab.closed.sys.prefix", str(self.root / ".venv")):
+            text = self.refuses("could read")
+        self.assertTrue(text.endswith(f"chmod -R go= {self.folder}"), text)
 
     @STORED
     def test_earlier_runs(self):
