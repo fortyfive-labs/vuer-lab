@@ -96,7 +96,7 @@ def _written(folder):
     """The files of a run, but no link: a run does not make any."""
     ledger = folder / RUN
     if ledger.is_dir() and not ledger.is_symlink():
-        for at in (ledger, *folder.glob("metric-*")):
+        for at in (ledger, *ledger.glob("shard-*/*"), *folder.glob("metric-*")):
             if at.is_dir() and not at.is_symlink():
                 yield from (file for file in at.iterdir() if not file.is_symlink())
         if (report := folder / "aggregate.json").is_file() and not report.is_symlink():

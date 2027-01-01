@@ -276,7 +276,9 @@ class Runs(Tasks):
 
     def test_the_folder_is_ready_for_dreamlake_and_one_command_uploads_it(self):
         out = self.root / "run"
-        self.cli("evaluate", "oracle", "--episodes", 3, "--out", out)
+        mine = self.root / "versions.json"
+        mine.write_text('{"plan": "nightly"}')  # not the plan of an evaluation in shards
+        self.cli("evaluate", "oracle", "--episodes", 3, "--out", out, "--versions", mine)
         report = json.loads((out / "aggregate.json").read_text())
         self.assertTrue(report["complete"])
         self.assertEqual(len(report["rows"]), 3)

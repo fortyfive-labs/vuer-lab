@@ -574,6 +574,47 @@ changes no file. It says which verdicts differ from the run, and whether `score.
 vuer-lab --bundle . --task cube-lift verify runs/1
 ```
 
+**Split an evaluation** over several processes or machines. The plan says what will be tested, and
+is made before anything runs:
+
+```python
+import json
+from pathlib import Path
+
+from vuer_lab.config import draw_seeds
+from vuer_lab.plans import make_plan, merge_shards, score_shard
+
+plan = make_plan(
+    "yam-tasks", "cube-lift", "policy.py", draw_seeds(100),
+    name="cube-lift-7f3a", starts="drawn", size=5,
+)
+file = Path("plan.json")
+file.touch()
+file.chmod(0o600)  # it names the starts, and no policy should read them
+file.write_text(json.dumps(plan))
+
+# Anywhere, for each of the 20 shards. The second number is the attempt.
+score_shard(plan, 0, 1, "yam-tasks", "policy.py", "shards/0")
+
+# When they are done:
+merged = merge_shards(plan, sorted(Path("shards").iterdir()), "runs/3")
+print(merged["rate"], merged["missing"], merged["unfinished"])
+```
+
+- **Every start gets the result that it has in one run.** Each episode has a new policy and its own seed.
+- **A shard runs only what was planned.** It stops before the first start if the bundle, the
+  policy, its inputs or the versions in `packages` are not the same. Keep the plan and other files
+  of your own out of the bundle's folder, because every file there counts. Inputs are files.
+- **A start without a result is missing.** Then `complete` is false, there is no pass rate and
+  no `reward.txt`. The finished starts are still in `results`, and `unfinished` has the numbers of
+  the shards to run again.
+- **The newest attempt of a shard counts**, also if it did not finish. Give `merge_shards`
+  `newest={0: 2}` if attempt 2 of shard 0 was started and left nothing behind. Try a shard again
+  only when the machine failed. A policy that fails is a result.
+- **As root, run one shard at a time in a container.** Ending a policy ends all programs of its user.
+- `verify` and `upload` take the merged folder like any other run. It keeps the plan and the
+  ledgers of all attempts.
+
 **The policy runs on another machine**, for example a GPU server, while the evaluation runs in
 a job that can connect out but that nothing can connect to. Set `VUER_ENV_TOKEN` to the same
 token on both. Serve the policy file on its machine, and give the address to `evaluate`:

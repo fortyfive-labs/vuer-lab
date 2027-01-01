@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import warnings
 from collections.abc import Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
 from .tested import describe_files, digest
 
+PLAN = f"{LEDGER}/plan.json"  # only in the folder of an evaluation that ran in shards
 REWARD_FILE = "reward.txt"
 STARTS = ("practice", "given", "drawn")
 
@@ -59,10 +61,33 @@ def _describe(env, policy):
     return about
 
 
+def make_suite(task, seeds, context) -> dict:
+    """The starts of a run as ``dreamlake_eval`` declares them, each with the context."""
+    trials = [
+        {
+            "id": f"seed-{seed}",
+            "nodeId": f"{task}[seed-{seed}]",  # a column for each start
+            "caseId": task,
+            "selection": "selected",
+            "parameters": {"seed": seed},
+            "context": context,
+        }
+        for seed in seeds
+    ]
+    return {
+        "schemaVersion": "dreamlake.eval/v1",
+        "kind": "suite",
+        "suiteId": task,
+        "trials": trials,
+        "collection": {"complete": True, "observations": []},
+        "source": {"provider": "local"},
+    }
+
+
 class _Record:
     """The folder of a run: the ledger, and the share of fair starts that passed."""
 
-    def __init__(self, out, task, seeds, context):
+    def __init__(self, out, task, seeds, context, shard=None):
         try:
             from dreamlake_eval import Recorder
         except ImportError as error:
@@ -71,26 +96,8 @@ class _Record:
         self.reward, self.folder = out / REWARD_FILE, out / LEDGER
         if self.folder.exists() or self.reward.exists():
             raise FileExistsError(f"{out} already holds a run. Choose a new folder")
-        trials = [
-            {
-                "id": f"seed-{seed}",
-                "nodeId": f"{task}[seed-{seed}]",  # a column for each start
-                "caseId": task,
-                "selection": "selected",
-                "parameters": {"seed": seed},
-                "context": context,
-            }
-            for seed in seeds
-        ]
-        suite = {
-            "schemaVersion": "dreamlake.eval/v1",
-            "kind": "suite",
-            "suiteId": task,
-            "trials": trials,
-            "collection": {"complete": True, "observations": []},
-            "source": {"provider": "local"},
-        }
-        self.suite, self.id = suite, str(uuid4())
+        self.suite = make_suite(task, seeds, context)
+        self.id, job, attempt = shard or (str(uuid4()), "local", 1)
         folders = (out, *out.parents)
         self.ours = [folder for folder in folders if not folder.exists()]
         self.owner = next(folder for folder in folders if folder.exists()).stat()
@@ -98,7 +105,12 @@ class _Record:
         if self.ours:
             out.chmod(0o700)  # it would tell the next policy about its starts
         self.recorder = Recorder(
-            suite, self.folder, run_id=self.id, attempt_id="attempt-1"
+            self.suite,
+            self.folder,
+            run_id=self.id,
+            job_id=job,
+            attempt_id=f"attempt-{attempt}",
+            attempt_number=attempt,
         )
         self.folder.chmod(0o700)
         (self.folder / "events.jsonl").chmod(0o600)
@@ -131,12 +143,7 @@ class _Record:
         out, wrote = self.folder.parent, [self.folder, self.reward]
         wrote += [out / name for name in (*names, *self.views)]
         inside = [file for path in wrote if path.is_dir() for file in path.iterdir()]
-        try:
-            for path in (*inside, *filter(Path.exists, wrote), *self.ours):
-                user, group = self.owner.st_uid, self.owner.st_gid
-                os.chown(path, user, group, follow_symlinks=False)
-        except OSError as error:  # as on some network folders
-            warnings.warn(f"The results stay with root: {error}", stacklevel=4)
+        give_to(self.owner, (*inside, *filter(Path.exists, wrote), *self.ours))
 
     def show(self):
         """Write the report and the heatmaps that DreamLake's Evaluations and Sources read."""
@@ -153,6 +160,15 @@ class _Record:
             plan, [self.folder / "eval.json"], out, metrics=sorted(metrics)
         )
         self.views = [view["directory"] for view in made["views"]]
+
+
+def give_to(owner: os.stat_result, paths, stacklevel=5) -> None:
+    """As root: give these files and folders to the owner of another one."""
+    try:
+        for path in paths:
+            os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
+    except OSError as error:  # as on some network folders
+        warnings.warn(f"The results stay with root: {error}", stacklevel=stacklevel)
 
 
 def pass_rate(verdicts) -> float | None:
@@ -172,6 +188,7 @@ def run_evaluation(
     starts: str = "given",
     max_steps: int | None = None,
     name: str | None = None,
+    shard: tuple[str, str, int] | None = None,
     say=lambda result: None,
 ) -> list[dict]:
     """Run a policy file, an agent or a ``RemotePolicy`` from each start, and judge it.
@@ -181,7 +198,9 @@ def run_evaluation(
     ``NAMESPACE/PROJECT``: every episode becomes one Dash run there, with its curves, and
     the ledger keeps its address. ``context`` is stored with every trial, for example the exact versions
     of the task and the environment. ``name`` is what the task is called there, instead
-    of its ID. ``say`` is called with each result.
+    of its ID. ``say`` is called with each result. ``shard`` is for ``vuer_lab.plans``: the
+    name of the evaluation that this run is a part of, the name of the part, and which
+    attempt this is.
 
     ``starts`` is stored as you give it and says where the seeds are from: ``"practice"``
     for the ones that everybody uses, 0 and up, ``"drawn"`` for ``draw_seeds``, and
@@ -209,7 +228,7 @@ def run_evaluation(
     record = None
     if out is not None:
         context["tested"] = describe_files(host, policy, steps)
-        record = _Record(out, name, seeds, context)
+        record = _Record(out, name, seeds, context, shard)
     results, stopped = [], None
     try:
         for seed in seeds:
@@ -262,10 +281,11 @@ def verify_run(out, verify, task: str | None = None) -> list[dict]:
     """Judge a finished run again from its ledger alone. Changes no file.
 
     Each result has the new ``verdict`` and ``reason``, and ``before``, the verdict that
-    the run ended with. An episode that never ended is left out.
+    the run ended with. An episode that never ended is left out. ``out`` may also be the
+    folder that ``vuer_lab.plans.merge_shards`` made.
     """
     ledgers, results = {}, []
-    for event in _events(Path(out) / LEDGER / "events.jsonl"):
+    for event in chain.from_iterable(map(_events, _journals(out))):
         if event["type"] == "run.created":
             trials = {trial["id"]: trial for trial in event["snapshot"]["trials"]}
         elif event["type"] == "metric.samples":
@@ -302,7 +322,9 @@ def verify_run(out, verify, task: str | None = None) -> list[dict]:
 
 def changed_scoring(out, folder) -> list[str]:
     """What has changed in the folder with the scoring code since the run, in words."""
-    created = next(_events(Path(out) / LEDGER / "events.jsonl"))
+    if not (journals := _journals(out)):
+        return []
+    created = next(_events(journals[0]))  # all shards have the same
     then, folder = created["snapshot"]["trials"][0]["context"], Path(folder)
     changed = []
     if then.get("score") != _digest(folder / SCORE):
@@ -321,7 +343,8 @@ def upload(out, source: str) -> str:
     """Copy a finished run to ``NAMESPACE/SOURCE`` and return what ``dl`` says.
 
     The Source is made private if there is none. The run gets a folder of its own,
-    ``TASK/`` and the start of its ID.
+    ``TASK/`` and the start of its ID. For an evaluation in shards, that is its name and
+    the start of the digest of its plan.
     """
     out = Path(out)
     namespace, slash, name = source.partition("/")
@@ -331,12 +354,20 @@ def upload(out, source: str) -> str:
         raise ValueError(f"{out} is not a finished run of vuer-lab evaluate")
     if shutil.which("dl") is None:
         raise ValueError("Uploading needs the DreamLake command, dl, and a login")
-    report = json.loads((out / LEDGER / "eval.json").read_text(encoding="utf-8"))
+    report = json.loads((out / "aggregate.json").read_text(encoding="utf-8"))
     at = ["--namespace", namespace]
     made = _dl("source", "create", name, "--visibility", "private", *at)
     if made.returncode and "already exists" not in made.stderr + made.stdout:
         raise ValueError(f"dl could not make {source}: {made.stderr.strip()}")
-    folder = f"{report['suiteId']}/{report['runId'][:8]}"
+    row, run = report["rows"][0], report["evaluationId"]
+    merged = (out / PLAN).is_file()
+    if merged or row["jobId"] != "local":  # two plans may have the same name
+        run += "-" + row["context"]["plan"].removeprefix("sha256:")[:6]
+        if not merged:
+            run += f"/{row['jobId']}/{report['jobs'][0]['attemptId']}"
+    else:
+        run = run[:8]
+    folder = f"{row['caseId']}/{run}"
     sent = _dl(
         "source", "upload", str(out), "--source", name, "--to", folder, "-r", *at
     )
@@ -354,6 +385,19 @@ def _extend(ledger, samples):
         for name, value in zip(samples, values, strict=True):
             ledger.metric(name, value)
         ledger.next_step()
+
+
+def _journals(out):
+    """The ``events.jsonl`` of a run, or the one of each shard that counts."""
+    out = Path(out)
+    if not (out / PLAN).is_file():
+        return [out / LEDGER / "events.jsonl"]
+    report = json.loads((out / "aggregate.json").read_text(encoding="utf-8"))
+    return [
+        out / LEDGER / job["jobId"] / job["attemptId"] / "events.jsonl"
+        for job in sorted(report["jobs"], key=lambda job: int(job["jobId"][6:]))
+        if job["attemptId"]
+    ]
 
 
 def _events(path):

@@ -2,6 +2,7 @@
 
 import importlib.util
 from contextlib import suppress
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from vuer_env import task_card
@@ -29,9 +30,18 @@ def load_scoring(folder) -> new.Scoring:
     return new.Scoring(*found, folder)
 
 
+class _FromSource(SourceFileLoader):
+    """Never takes ``__pycache__``, which can be older than a file that just changed."""
+
+    def get_code(self, fullname):
+        return self.source_to_code(self.get_data(self.path), self.path)
+
+
 def load_module(path: Path):
     """Run a trusted Python file and return it as a module."""
-    spec = importlib.util.spec_from_file_location(f"_vuer_lab_{path.stem}", path)
+    name = f"_vuer_lab_{path.stem}"
+    loader = _FromSource(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, path, loader=loader)
     if spec is None or spec.loader is None:
         raise ValueError(f"Cannot load {path}")
     module = importlib.util.module_from_spec(spec)
