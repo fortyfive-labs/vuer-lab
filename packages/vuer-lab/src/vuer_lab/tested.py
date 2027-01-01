@@ -29,7 +29,7 @@ def describe_files(host, policy, max_steps: int) -> dict:
     could not be checked, and ``bundle_unchecked`` the other bundles that this version does
     not list.
     """
-    about = {"packages": dict(_versions()), "max_steps": int(max_steps)}
+    about = {"packages": installed(), "max_steps": int(max_steps)}
     known = {}  # each file is read once
     if inputs := getattr(policy, "inputs", None):
         about["inputs"] = {
@@ -70,12 +70,27 @@ def digest(path, known: dict | None = None) -> str:
     return _whole(path, _walk(path), known)
 
 
-def _versions():
+def installed() -> dict[str, str]:
+    """The versions of the packages that a score depends on."""
+    found = {}
     for name in PACKAGES:
         try:
-            yield name, version(name)
+            found[name] = version(name)
         except PackageNotFoundError:
             pass
+    return found
+
+
+def describe_checkout(root) -> dict:
+    """The published version in a folder, if it was pulled, and a digest over all its files."""
+    root, index, _ = _read_bundle(root)
+    own = root / ".dreamlake"
+    places = (root, own / "bundle-index.json", *(own / "refs").glob("*/*"))
+    return {
+        "ref": index.get("ref"),
+        "hash": index.get("effectiveHash") or index.get("rootHash"),
+        "files": _whole(root, {file for at in places for file in _walk(at)}, {}),
+    }
 
 
 def _describe_bundle(host, opened, known):
@@ -156,6 +171,7 @@ def _skipped(path):
         or path.suffix == ".pyc"
         or os.path.isfile(path / "pyvenv.cfg")
         or os.path.isfile(path / "ledger/events.jsonl")
+        or os.path.isfile(path / "ledger/plan.json")
     )
 
 

@@ -1,0 +1,202 @@
+"""One evaluation in several shards: the plan, the shards, and putting them together."""
+
+import json
+import shutil
+from unittest.mock import DEFAULT, patch
+
+from test_ledger import LIFT, STORED, VERIFIER, Tasks
+
+from vuer_lab import runs, tested
+from vuer_lab.closed import _written
+from vuer_lab.plans import check_plan, make_plan, merge_shards, score_shard
+from vuer_lab.runs import run_evaluation, verify_run
+from vuer_lab.tasks.folders import load_scoring
+
+SEEDS = (7, 0, 3, 2, 9, 4, 1)  # 2 is not a fair start
+REST = "class Policy:\n    def __call__(self, now):\n        return [0.3]\n"
+
+
+@STORED
+class Shards(Tasks):
+    def setUp(self):
+        super().setUp()
+        self.files = self.root / "work"
+        self.files.mkdir()
+        self.policy = self.files / "lift.py"
+        self.policy.write_text(LIFT)
+
+    def plan(self, **options):
+        options = {"name": "raise-1", "size": 3, **options}
+        made = make_plan(self.root, "cube-raise", self.policy, SEEDS, **options)
+        return json.loads(json.dumps(made))  # it goes to other machines as a file
+
+    def score(self, plan, shard, attempt=1, **options):
+        out = self.files / f"{plan['name']}-{shard}-{attempt}"
+        options = {"bundle": self.root, "policy": self.policy, "out": out, **options}
+        score_shard(plan, shard, attempt, **options)
+        return out
+
+    def merge(self, plan, folders, out="all", **options):
+        return merge_shards(plan, folders, self.files / out, **options)
+
+    def test_shards_give_the_same_as_one_run(self):
+        plan = self.plan()
+        self.assertEqual(plan["shards"], [[7, 0, 3], [2, 9, 4], [1]])
+        folders = [self.score(plan, shard) for shard in (2, 0, 1)]
+        merged = self.merge(plan, folders)
+        whole = run_evaluation(
+            self.open(), self.policy, SEEDS, out=self.files / "whole"
+        )
+        keys = ("seed", "verdict", "reason", "results")
+        self.assertEqual(
+            [{key: result[key] for key in keys} for result in merged["results"]],
+            [{key: result[key] for key in keys} for result in whole],
+        )
+        self.assertEqual((merged["complete"], merged["missing"]), (True, []))
+        self.assertEqual(merged["rate"], 1)
+        rewards = [self.files / name / runs.REWARD_FILE for name in ("all", "whole")]
+        self.assertEqual(*(file.read_text() for file in rewards))
+        self.assertEqual(self.numbers("all"), self.numbers("whole"))
+
+    def numbers(self, out):
+        """Every number of every step, by seed."""
+        return {
+            event["trialId"]: event["samples"]
+            for file in runs._journals(self.files / out)
+            for event in runs._events(file)
+            if event["type"] == "metric.samples"
+        }
+
+    def test_a_missing_shard_leaves_no_rate(self):
+        plan = self.plan()
+        merged = self.merge(plan, [self.score(plan, 0), self.score(plan, 2)])
+        self.assertEqual((merged["complete"], merged["rate"]), (False, None))
+        self.assertEqual(merged["missing"], [2, 9, 4])
+        self.assertEqual([r["seed"] for r in merged["results"]], [7, 0, 3, 1])
+        self.assertFalse((self.files / "all" / runs.REWARD_FILE).exists())
+        nothing = self.merge(plan, [], "nothing")
+        self.assertEqual(nothing["missing"], list(SEEDS))
+
+    def test_the_newest_attempt_counts_also_without_a_result(self):
+        plan = self.plan(size=7)
+        first = self.score(plan, 0)
+
+        def stop(result):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.score(plan, 0, 2, say=stop)
+        second = self.files / "raise-1-0-2"
+        merged = self.merge(plan, [second, first])
+        self.assertEqual((merged["complete"], merged["rate"]), (False, None))
+        self.assertEqual([r["attempt"] for r in merged["results"]], [2])
+        self.assertEqual(merged["missing"], list(SEEDS[1:]))
+        third = self.score(plan, 0, 3)
+        merged = self.merge(plan, [first, second, third], "third")
+        self.assertEqual({r["attempt"] for r in merged["results"]}, {3})
+        self.assertTrue(merged["complete"])
+        # The third one was started somewhere, and nothing is known about it.
+        merged = self.merge(plan, [first, second], "unknown", newest={0: 3})
+        self.assertEqual((merged["results"], merged["complete"]), ([], False))
+        with self.assertRaisesRegex(ValueError, "allows 3 attempts"):
+            self.score(plan, 0, 4)
+
+    def test_a_shard_runs_only_what_was_planned(self):
+        plan = self.plan()
+        other = self.files / "other"
+        other.mkdir()
+        (other / "lift.py").write_text(REST)
+        with self.assertRaisesRegex(ValueError, "policy here differs from the plan"):
+            self.score(plan, 0, policy=other / "lift.py")
+        model = self.files / "model.bin"
+        model.write_bytes(b"weights")
+        with self.assertRaisesRegex(ValueError, "inputs here differs from the plan"):
+            self.score(plan, 0, inputs={"model": model})
+        with (
+            patch.object(tested, "version", lambda name: "9"),
+            self.assertRaisesRegex(ValueError, "packages here differs from the plan"),
+        ):
+            self.score(plan, 0)
+        (self.folder / "verifier.md").write_text("It is held.\n")
+        with self.assertRaisesRegex(ValueError, "bundle here differs from the plan"):
+            self.score(plan, 0)
+        self.assertEqual(list(self.files.glob("raise-1-*")), [])
+
+    def test_ledgers_of_something_else_are_refused(self):
+        plan = self.plan()
+        mine = self.score(plan, 0)
+        for other, text in (
+            (self.plan(name="raise-2"), "is not a part of raise-2"),
+            (self.plan(size=4), "ran by another plan of the name raise-1"),
+            (self.plan(starts="drawn"), "ran by another plan of the name raise-1"),
+        ):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, text):
+                self.merge(other, [mine])
+        with self.assertRaisesRegex(ValueError, "are the same attempt"):
+            self.merge(plan, [mine, shutil.copytree(mine, self.files / "copy")])
+        report = self.score(plan, 1) / "ledger/eval.json"
+        text = report.read_text().replace('"max_steps":5', '"max_steps":6')
+        report.write_text(text)
+        with self.assertRaisesRegex(ValueError, "max_steps is 5 and 6"):
+            self.merge(plan, [mine, report.parent.parent])
+        self.assertFalse((self.files / "all").exists())
+        self.merge(plan, [mine])
+        with self.assertRaisesRegex(FileExistsError, "Choose a new folder"):
+            self.merge(plan, [mine])
+
+    def test_a_merged_evaluation_is_judged_again(self):
+        plan = self.plan()
+        self.merge(plan, [self.score(plan, shard) for shard in range(3)])
+        out = self.files / "all"
+        text = self.cli("verify", out)
+        self.assertIn("6 of 6 fair starts passed", text)
+        self.assertIn("1 starts were not fair", text)
+        self.assertIn("0 verdicts differ", text)
+        again = verify_run(out, load_scoring(self.folder).verify)
+        self.assertEqual([result["seed"] for result in again], list(SEEDS))
+        (self.folder / "verifier.py").write_text(VERIFIER.replace("0.5", "5.0"))
+        text = self.cli("verify", out)
+        self.assertIn("0 of 6 fair starts passed", text)
+        self.assertIn("6 verdicts differ", text)
+        self.assertIn("verifier.py has changed since the run", text)
+
+    def test_a_merged_evaluation_is_a_run_for_everything_else(self):
+        plan = self.plan()
+        self.merge(plan, [self.score(plan, 0)])
+        out = self.files / "all"
+        self.assertEqual(out.stat().st_mode & 0o777, 0o700)
+        names = {file.name for file in _written(out)}
+        self.assertLessEqual({"plan.json", "events.jsonl", "aggregate.json"}, names)
+        self.assertTrue(tested._skipped(out))
+        sent = []
+
+        def dl(*words):
+            sent.append(words)
+            return DEFAULT
+
+        with (
+            patch("vuer_lab.runs.shutil.which", lambda name: name),
+            patch("vuer_lab.runs._dl", side_effect=dl) as ran,
+        ):
+            ran.return_value.returncode, ran.return_value.stdout = 0, "sent"
+            runs.upload(out, "team/scores")
+        self.assertEqual(sent[1][sent[1].index("--to") + 1], "cube-raise/raise-1")
+
+    def test_a_plan_that_makes_no_sense(self):
+        for options, text in (
+            ({"size": 0}, "size must be"),
+            ({"attempts": True}, "attempts must be"),
+            ({"starts": "mine"}, "starts is one of"),
+            ({"name": " "}, "needs a name"),
+            ({"name": "../other"}, "needs a name"),
+        ):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, text):
+                self.plan(**options)
+        with self.assertRaisesRegex(ValueError, "must not repeat"):
+            check_plan({**self.plan(), "shards": [[1, 2], [2]]})
+        with self.assertRaisesRegex(ValueError, "not a plan that this version"):
+            check_plan({**self.plan(), "format": "vuer-lab.plan/2"})
+        with self.assertRaisesRegex(ValueError, "no shard 3"):
+            self.score(self.plan(), 3)
+        with self.assertRaisesRegex(ValueError, "A plan needs a .py policy file"):
+            make_plan(self.root, "cube-raise", "wss://host:1", [1], name="x")
