@@ -309,11 +309,15 @@ def _read(plan, run):
     from dreamlake_eval import replay
 
     journal, known = run / LEDGER / "events.jsonl", run / LEDGER / "eval.json"
-    if not os.path.lexists(journal):
+    try:
+        os.lstat(journal)
+    except (FileNotFoundError, NotADirectoryError) as error:
         raise ValueError(
             f"{run} has no {LEDGER}/events.jsonl. If its attempt left nothing behind, "
             "leave the folder out and give the number of the attempt in newest"
-        )
+        ) from error
+    except OSError as error:
+        raise ValueError(f"{run} cannot be read: {error}") from error
     try:
         if journal.is_symlink():
             raise ValueError("events.jsonl is a link")
