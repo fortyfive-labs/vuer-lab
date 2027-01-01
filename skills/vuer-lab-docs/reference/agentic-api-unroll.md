@@ -68,7 +68,9 @@ async def serve(tools, instruction):
     await tools.MoveArm(target_xyz=[x - 0.03, y, 0.40])
 
 
-trial = agentic.unroll(env, agent=serve, tools=tools, start={"mug_offset": 0.0})
+trial = agentic.unroll(
+    env, agent=serve, tools=tools, start={"mug_offset": 0.0}
+)
 print(trial["verdict"], len(trial["calls"]))
 
 agentic.evaluate(env, agent=serve, tools=tools, starts=starts)
@@ -97,7 +99,7 @@ agentic.evaluate(
 )
 ```
 
-The `agent=` and `model=` + `harness=` form is new and has not been run yet.
+We ran every example on this page with a prototype of this API and Coffee Pick, with `claude-code` as the harness.
 
 ## What comes back
 
