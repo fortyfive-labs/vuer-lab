@@ -1,10 +1,10 @@
 """Proximal Policy Optimization over an on-policy batch."""
 
-import torch
-from torch.distributions import kl_divergence
-from torch.nn.utils import clip_grad_norm_
-
+from .._torch import torch
 from ..rollout import Rollout
+
+kl_divergence = torch.distributions.kl_divergence
+clip_grad_norm_ = torch.nn.utils.clip_grad_norm_
 
 
 def generalized_advantage(rollout: Rollout, gamma: float, gae_lambda: float):

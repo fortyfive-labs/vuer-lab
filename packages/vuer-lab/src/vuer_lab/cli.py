@@ -80,7 +80,7 @@ def _open(args, scoring=None):
         raise ValueError("Choose a task with --bundle and --task, or with --target")
     if scoring:
         raise ValueError("--scoring needs --bundle")
-    from .training import open_env
+    from .envs import open_env
 
     return open_env(args.target)
 
@@ -721,3 +721,7 @@ def main(argv=None):
             write_report(args.output, report)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
+    except ImportError as error:
+        if "vuer-lab[" not in str(error):
+            raise
+        parser.error(str(error))  # an extra of ours that is not installed

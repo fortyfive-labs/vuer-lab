@@ -1,7 +1,6 @@
 """Policy playback with the same call pattern as mjlab."""
 
-import torch
-
+from ._torch import torch
 from .training import load_policy
 
 

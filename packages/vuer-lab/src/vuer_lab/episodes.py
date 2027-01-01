@@ -6,7 +6,6 @@ from math import isfinite
 from pathlib import Path
 
 import numpy as np
-import torch
 from vuer_env.spaces import from_wire
 
 from .agents import policy_for, solutions
@@ -15,7 +14,6 @@ from .config import DEFAULT_EPISODE_STEPS, check_seeds
 from .policy import action_to_env, observation_groups, policy_observation
 from .policy_process import PolicyError, PolicyProcess
 from .remote_policy import RemotePolicy
-from .training import load_policy, open_env
 
 # The Env API has no success field. A task reports its verdict as a boolean under
 # this key in the info of the step that ends the episode.
@@ -199,6 +197,8 @@ def evaluate_checkpoint(
     max_steps: int = DEFAULT_EPISODE_STEPS,
 ) -> dict:
     """Evaluate the deterministic actions of a saved policy on ``target``."""
+    from .training import load_policy, open_env, torch
+
     with open_env(target) as env:
         policy = load_policy(env, checkpoint, target)
         action_space, observation_space = env.action_space, env.observation_space
@@ -213,3 +213,12 @@ def evaluate_checkpoint(
             return action_to_env(action_space, action)
 
         return evaluate_episodes(env, act, seeds, max_steps=max_steps)
+
+
+def __getattr__(name):
+    # They were here once, and they need PyTorch, which only training installs.
+    if name in ("load_policy", "open_env", "torch"):
+        from . import training
+
+        return getattr(training, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

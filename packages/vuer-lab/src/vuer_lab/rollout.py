@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 
-from torch import Tensor
+from ._torch import torch
+
+Tensor = torch.Tensor
 
 
 @dataclass
