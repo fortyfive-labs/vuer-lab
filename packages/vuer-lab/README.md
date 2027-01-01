@@ -648,7 +648,7 @@ Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a
   ```
 
 - **Up to 20 runs at the same time** share the starts, as a rule 5 or more each. A run that the
-  platform lost is tried again, twice at most while you wait. One that used up its time, memory or
+  platform lost is tried again, a few times while you wait. One that used up its time, memory or
   disk is not, and its starts have no result. Then there is no pass rate, only the results of the
   other runs.
 - **You need not wait.** With `--detach`, or after Ctrl-C, runs that have begun go on without your

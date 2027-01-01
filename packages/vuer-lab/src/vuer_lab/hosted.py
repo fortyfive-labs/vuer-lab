@@ -1,7 +1,7 @@
 """Evaluate a policy on DreamLake's compute. ``dl bundle run`` starts this.
 
-An evaluation is a record: its plan, its run config, the names of its inputs' files, and the
-folder of its pages. The record is stored before anything runs, so every computer with the
+An evaluation is a record: an ID, its plan, its run config, the names of its inputs' files,
+and the folder of its pages. The record is stored before anything runs, so every computer with the
 same login can wait for the evaluation, try missing shards again, or stop it. The pages are
 in the private Source ``evaluations``. The records, what a shard gets and what it leaves are
 in the private Source ``evaluation-files``.
@@ -11,6 +11,7 @@ import argparse
 import ast
 import contextlib
 import gzip
+import hashlib
 import json
 import secrets
 import sys
@@ -32,16 +33,14 @@ from .cli import _input, seed_list
 from .config import draw_seeds
 from .hosted_shard import RESULT, SCENE, scene_files, score
 from .pages import between, percent
-from .plans import NAME, _identity, make_plan, merge_shards
+from .plans import NAME, make_plan, merge_shards
 from .playback import FOLDER, MODEL
 from .runs import LEDGER, file_times, link, make_source, send
 from .tested import installed
 
 PAGES, FILES = "evaluations", "evaluation-files"  # the two Sources
 RECORDS, STOPPED = "plans", "cancelled"  # folders of FILES, by name of the evaluation
-ANSWER = (
-    f"{LEDGER}/answer.json"  # what ``merge_shards`` returned. The last of the pages
-)
+PAGE, ANSWER = "README.md", f"{LEDGER}/answer.json"  # of an evaluation, among its pages
 SETTLE = 2  # seconds
 SITE = "https://dreamlake.ai"
 SHARDS, SIZE = 20, 5  # at most so many shards, and at least so many starts in each
@@ -102,14 +101,14 @@ class DreamLake:
     def claim(self, record, *, alone: bool) -> dict:
         """Store a new record. Returns the one that counts, which somebody else may have
         stored at the same moment, unless nobody else can have this name (``alone``)."""
-        plan = record["plan"]
+        name = record["plan"]["name"]
         with TemporaryDirectory() as made:
-            _write(Path(made) / f"{_identity(plan)[7:23]}.json", record)
-            send(made, self.owner, FILES, f"{RECORDS}/{plan['name']}")
+            _write(Path(made) / f"{record['id']}.json", record)
+            send(made, self.owner, FILES, f"{RECORDS}/{name}")
         if alone:
             return record
         time.sleep(SETTLE)  # a file that comes after this has a later time, in seconds
-        return self.find(plan["name"])
+        return self.find(name)
 
     def stop(self, name: str) -> None:
         with TemporaryDirectory() as made:
@@ -124,16 +123,15 @@ class DreamLake:
         except dls.SourceNotFound:
             return False
 
-    def read(self, folder: str, file: str) -> dict | None:
-        """A JSON file of an evaluation."""
+    def read(self, folder: str, file: str) -> bytes | None:
+        """A file among the pages of an evaluation."""
         import dreamlake.lakeshore as dls
 
         with TemporaryDirectory() as to:
             try:
-                at = (self._at(PAGES, folder) / file).download(to)
+                return (self._at(PAGES, folder) / file).download(to).read_bytes()
             except dls.SourceNotFound:
                 return None
-            return json.loads(at.read_text(encoding="utf-8"))
 
     def show(self, folder: str, *parts: Path) -> None:
         """Put the pages of an evaluation there, one part after the other."""
@@ -199,7 +197,7 @@ class DreamLake:
                     for name, digest in plan["inputs"].items()
                 },
                 dls.Output(f"{self.owner}/{FILES}/runs/{plan['name']}"),
-                _key=self._key(plan, shard, attempt),
+                _key=self._key(record, shard, attempt),
             )
         except dls.Unsatisfiable as error:
             raise ValueError(
@@ -238,7 +236,7 @@ class DreamLake:
     def started(self, record, shard, attempt) -> str | None:
         import dreamlake.lakeshore as dls
 
-        key = self._key(record["plan"], shard, attempt)
+        key = self._key(record, shard, attempt)
         return dls.find_run(key, compute=record["config"]["compute"])
 
     def cancel(self, run: str, record) -> bool:
@@ -254,9 +252,9 @@ class DreamLake:
 
         return dls.Source("/".join(filter(None, (self.owner, source, folder))))
 
-    def _key(self, plan, shard, attempt):
+    def _key(self, record, shard, attempt):
         # Everybody who uses this compute shares the keys, so it starts with the owner.
-        name = f"{self.owner}/{plan['name']}/{_identity(plan)[7:15]}"
+        name = f"{self.owner}/{record['plan']['name']}/{record['id']}"
         return f"{name}/shard-{shard}/attempt-{attempt}"
 
 
@@ -299,7 +297,8 @@ def start(
     )
     if name and (found := lake.find(name)):
         return _same(lake, found, plan, config)
-    record = {
+    made = {
+        "id": secrets.token_hex(8),
         "plan": plan,
         "config": {
             "timeout_s": TIMEOUT_S,
@@ -317,10 +316,11 @@ def start(
         files.append((plan["policy"]["digest"], policy))
     for digest, file in files:
         lake.keep(digest, file.name, lambda to, file=file: link(file, to))
-    record = _same(lake, lake.claim(record, alone=name is None), plan, config)
-    with TemporaryDirectory() as out:
-        merge_shards(record["plan"], [], out)
-        lake.show(record["folder"], Path(out))
+    record = _same(lake, lake.claim(made, alone=name is None), plan, config)
+    if record["id"] == made["id"]:  # else its own computer stores the pages
+        with TemporaryDirectory() as out:
+            merge_shards(plan, [], out)
+            lake.show(record["folder"], Path(out))
     return record
 
 
@@ -349,19 +349,20 @@ def finish(lake: DreamLake, record, say, scored) -> dict:
     result. ``scored`` gets the same before the pages are stored, which takes longer.
     """
     plan, folder = record["plan"], record["folder"]
-    answer = lake.read(folder, ANSWER)
-    if answer and answer["complete"]:
+    if answer := _finished(lake, folder):
         scored(answer)
         return answer
     with TemporaryDirectory() as at:
         at = Path(at)
-        shards = _follow(lake, record, at, say)
-        try:
-            _scenes(lake, record, shards)
-        except (
-            Exception
-        ) as error:  # the score is there, and the pages say what is missing
-            _tell(f"A scene for the playback is missing: {error}")
+        shards = _follow(lake, record, at, say, range(len(plan["shards"])), TRIES)
+        # Somebody else who waits may have started what this one has given up.
+        while later := [
+            shard
+            for shard, (last, run, _) in shards.items()
+            if run is None and lake.started(record, shard, last + 1)
+        ]:
+            shards |= _follow(lake, record, at, lambda *done: None, later, 0)
+        _scenes(lake, record, shards)
         policy = plan["policy"]
         if file := policy.get("file"):
             file = lake.fetch(policy["digest"], file, at / "policy")
@@ -375,10 +376,29 @@ def finish(lake: DreamLake, record, say, scored) -> dict:
         ended = {str(shard): why for shard, (_, _, why) in shards.items() if why}
         answer["ended"] = dict(sorted(ended.items()))
         scored(answer)
-        # Whoever reads the answer later does not store the pages again. So it is the last.
-        _write(at / "last" / ANSWER, answer)
+        # Whoever reads the answer later does not store the pages again. So it is the last,
+        # and says to which pages it belongs: somebody else may store theirs just now.
+        page = at / "pages" / PAGE
+        page = _digest(page.read_bytes()) if page.exists() else None
+        _write(at / "last" / ANSWER, {"page": page, "answer": answer})
         lake.show(folder, at / "pages", at / "last")
     return answer
+
+
+def _finished(lake, folder):
+    """The answer of a complete evaluation, if its pages are there too."""
+    known = lake.read(folder, ANSWER)
+    if known is None:
+        return None
+    known = json.loads(known)
+    if not known["answer"]["complete"]:
+        return None
+    page = lake.read(folder, PAGE)
+    return known["answer"] if page and _digest(page) == known["page"] else None
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def _scenes(lake, record, shards):
@@ -387,17 +407,26 @@ def _scenes(lake, record, shards):
     for shard, (attempt, run, _) in sorted(shards.items()):
         if run is None:
             continue
-        needed = set().union(*scene_files(run).values())
-        if needed - known - {at.name for at in (run / FOLDER / MODEL).glob("*")}:
-            lake.scene(lake.started(record, shard, attempt), record, run)
-        known |= {at.name for at in (run / FOLDER / MODEL).glob("*")}
+        needed, model = set().union(*scene_files(run).values()), run / FOLDER / MODEL
+        for last in (False, True):
+            if not needed - known - {at.name for at in model.glob("*")}:
+                break
+            try:
+                lake.scene(lake.started(record, shard, attempt), record, run)
+            except Exception as error:
+                if last:  # the score is there, and the pages name what is missing
+                    _tell(f"The scene of some starts could not be loaded: {error}")
+        known |= {at.name for at in model.glob("*")}
 
 
-CANCELLED = "it was cancelled"
+CANCELLED = "it was cancelled, and only another name starts a new evaluation"
 
 
-def _follow(lake, record, at, say):
-    """For each shard its last attempt, the folder that this left, and else why not."""
+def _follow(lake, record, at, say, numbers, most):
+    """For each of these shards its last attempt, the folder that this left, and else why not.
+
+    A shard that was lost is tried again, ``most`` times at most.
+    """
     import dreamlake.lakeshore as dls
 
     # The platform lost the run, or it ended before any code of the policy ran. A crash of
@@ -410,7 +439,7 @@ def _follow(lake, record, at, say):
         dls.WorkerLost,
     )
     plan, done, over = record["plan"], SimpleQueue(), threading.Event()
-    numbers, name = range(len(plan["shards"])), plan["name"]
+    name = plan["name"]
     if lake.stopped(name):
         over.set()
 
@@ -420,7 +449,7 @@ def _follow(lake, record, at, say):
         run = runs[-1] if runs else None
         while True:
             if run is None:
-                if tries == TRIES or attempt == plan["attempts"]:
+                if tries == most or attempt == plan["attempts"]:
                     return attempt, None, why
                 if over.is_set() or (tries and lake.stopped(name)):
                     return attempt, None, why or CANCELLED
@@ -480,8 +509,7 @@ def submit(lake: DreamLake, record) -> None:
 
 def cancel(lake: DreamLake, record) -> int:
     """Stop every shard that has not ended, and start none any more. Returns how many."""
-    answer = lake.read(record["folder"], ANSWER)
-    if answer and answer["complete"]:
+    if _finished(lake, record["folder"]):
         return 0
     lake.stop(record["plan"]["name"])
 

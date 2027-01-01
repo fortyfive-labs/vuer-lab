@@ -3,22 +3,51 @@
 import contextlib
 import io
 import json
+import os
 import shutil
+import subprocess
 import tarfile
 import threading
+import time
 import unittest
 from importlib.util import find_spec
+from itertools import chain, repeat
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_ledger import LIFT, STORED, Tasks
 
-from vuer_lab import hosted, hosted_shard
+from vuer_lab import hosted, hosted_shard, runs
 from vuer_lab.runs import verify_run
 from vuer_lab.tested import installed
 
 HOSTED = unittest.skipUnless(find_spec("dreamlake"), "install vuer-lab[hosted]")
 REST = "class Policy:\n    def __call__(self, now):\n        return [0.3]\n"
+
+
+class File:
+    """A ``dls.Source`` whose files are in a folder."""
+
+    def __init__(self, at):
+        self.at, self.path = at, str(at)
+
+    def __truediv__(self, more):
+        return File(self.at / more)
+
+    def glob(self, pattern):
+        self._must(self.at.is_dir())
+        return [File(at) for at in sorted(self.at.glob(pattern))]
+
+    def download(self, to):
+        self._must(self.at.is_file())
+        Path(to).mkdir(exist_ok=True)
+        return Path(shutil.copy(self.at, to))
+
+    def _must(self, there):
+        import dreamlake.lakeshore as dls
+
+        if not there:
+            raise dls.SourceNotFound(self.path)
 
 
 class Folders(hosted.DreamLake):
@@ -27,56 +56,38 @@ class Folders(hosted.DreamLake):
     def __init__(self, at):
         super().__init__("me")
         self.at, self.runs, self.ends, self.shown = at, {}, {}, []
-        self.records, self.stops, self.scenes = {}, set(), []
-        self.lock = threading.Lock()
+        self.lock, self.scenes = threading.Lock(), []
 
-    def find(self, name):
-        return self.records.get(name)
+    def _at(self, source, folder=""):
+        return File(self.at / source / folder)
 
-    def claim(self, record, *, alone):
-        # As in a Source, whoever is first has the name.
-        return self.records.setdefault(record["plan"]["name"], record)
+    def send(self, out, owner, source, folder):
+        shutil.copytree(out, self.at / source / folder, dirs_exist_ok=True)
 
-    def stop(self, name):
-        self.stops.add(name)
-
-    def stopped(self, name):
-        return name in self.stops
-
-    def read(self, folder, file):
-        at = self.at / hosted.PAGES / folder / file
-        return json.loads(at.read_text()) if at.exists() else None
+    def listed(self, *words):
+        """What ``dl source browse --json`` says."""
+        folder = self.at / words[words.index("--source") + 1] / words[2]
+        files = [
+            {"path": str(at), "modifiedAt": f"{at.stat().st_mtime:015.3f}"}
+            for at in folder.iterdir()
+        ]
+        return subprocess.CompletedProcess(words, 0, json.dumps(files), "")
 
     def show(self, folder, *parts):
         self.shown.append(folder)
-        for part in parts:
-            to = self.at / hosted.PAGES / folder
-            shutil.copytree(part, to, dirs_exist_ok=True)
-
-    def keep(self, digest, name, write):
-        at = self._kept(digest, name)
-        if not at.exists():
-            at.parent.mkdir(parents=True, exist_ok=True)
-            write(at)
-
-    def fetch(self, digest, name, to):
-        to.mkdir()
-        return Path(shutil.copy(self._kept(digest, name), to / name))
-
-    def _kept(self, digest, name):
-        return self.at / hosted.FILES / digest[7:23] / name
+        super().show(folder, *parts)
 
     def compute(self):
         return "team/machines"
 
     def submit(self, record, shard, attempt):
-        key = self._key(record["plan"], shard, attempt)
+        key = self._key(record, shard, attempt)
         with self.lock:
             self.runs.setdefault(key, (record, shard, attempt))
         return key
 
     def started(self, record, shard, attempt):
-        key = self._key(record["plan"], shard, attempt)
+        key = self._key(record, shard, attempt)
         return key if key in self.runs else None
 
     def cancel(self, run, record):
@@ -95,15 +106,21 @@ class Folders(hosted.DreamLake):
         if ended is None:
             out = self.ends[run] = self.at / run.replace("/", "-")
             out.mkdir()
-            inputs = record["inputs"].items()
+
+            def kept(digest, name):
+                return self.at / hosted.FILES / digest[7:23] / name
+
             with self.lock:  # one process, so one simulation at a time
                 hosted_shard.score(
                     plan,
                     shard,
                     attempt,
-                    self._kept(plan["bundle"]["files"], "bundle.tar.gz"),
-                    policy.get("agent") or self._kept(policy["digest"], policy["file"]),
-                    {k: self._kept(plan["inputs"][k], name) for k, name in inputs},
+                    kept(plan["bundle"]["files"], "bundle.tar.gz"),
+                    policy.get("agent") or kept(policy["digest"], policy["file"]),
+                    {
+                        k: kept(plan["inputs"][k], n)
+                        for k, n in record["inputs"].items()
+                    },
                     out,
                 )
         return self._unpacked(run, hosted.RESULT, to)
@@ -129,8 +146,13 @@ class Hosted(Tasks):
         self.policy = self.work / "lift.py"
         self.policy.write_text(LIFT)
         self.lake = Folders(self.work / "lake")
-        for name, value in {"SIMULATOR": {}, "SIZE": 2}.items():
-            changed = patch.object(hosted, name, value)
+        changes = {"SIMULATOR": {}, "SIZE": 2, "SETTLE": 0, "make_source": Mock()}
+        for where, name, value in (
+            *((hosted, *change) for change in changes.items()),
+            (hosted, "send", self.lake.send),
+            (runs, "_dl", self.lake.listed),
+        ):
+            changed = patch.object(where, name, value)
             changed.start()
             self.addCleanup(changed.stop)
 
@@ -144,7 +166,11 @@ class Hosted(Tasks):
         return hosted.finish(self.lake, started, lambda *done: None, scored)
 
     def key(self, record, shard, attempt=1):
-        return self.lake._key(record["plan"], shard, attempt)
+        return self.lake._key(record, shard, attempt)
+
+    def page(self, record):
+        at = self.lake.at / hosted.PAGES / record["folder"]
+        return (at / hosted.PAGE).read_text()
 
     def test_one_command_scores_a_policy_on_new_starts(self):
         started = self.start()
@@ -266,13 +292,52 @@ class Hosted(Tasks):
         self.assertEqual(answer["ended"], {"0": hosted.CANCELLED})
 
     def test_a_name_belongs_to_whoever_was_first(self):
-        first = self.start(name="mine")
-        # This computer looked before the other one had stored anything.
-        with patch.object(self.lake, "find", lambda name: None):
-            self.assertEqual(self.start(name="mine"), first)
-            with self.assertRaisesRegex(ValueError, "with other starts"):
-                self.start(name="mine", episodes=6)
+        def late(**options):
+            """Another computer, which looked for the name before the first had stored it."""
+            looks = chain([lambda name: None], repeat(self.lake.find))
+            with patch.object(self.lake, "find", lambda name: next(looks)(name)):
+                return self.start(name="mine", **options)
+
+        first = self.start(name="mine", seeds=[0, 1, 3])
+        records = self.lake.at / hosted.FILES / hosted.RECORDS / "mine"
+        os.utime(next(records.iterdir()), (1e9, 1e9))
         self.assertTrue(self.finish(first)["complete"])
+        page = self.page(first)
+        self.assertEqual(late(seeds=[0, 1, 3]), first)
+        self.assertEqual(len([*records.iterdir()]), 2)
+        self.assertEqual(self.page(first), page)
+        with self.assertRaisesRegex(ValueError, "with other run config"):
+            late(seeds=[0, 1, 3], config={"compute": "team/others"})
+        with self.assertRaisesRegex(ValueError, "with other starts"):
+            late()
+        self.assertEqual(self.lake.find("mine"), first)
+
+    def test_two_computers_may_wait_for_the_same_evaluation(self):
+        import dreamlake.lakeshore as dls
+
+        started = self.start(name="both", seeds=[0, 1, 3, 4])
+        for attempt in range(1, hosted.TRIES + 1):
+            self.lake.ends[self.key(started, 1, attempt)] = dls.WorkerLost("gone")
+        begin, wait = self.lake.submit, self.lake.wait
+
+        def slow(run, record, to):
+            # The other one starts another attempt while this one waits for shard 0.
+            if run == self.key(started, 0):
+                while self.key(started, 1, hosted.TRIES) not in self.lake.runs:
+                    time.sleep(0.01)
+                begin(record, 1, hosted.TRIES + 1)
+            return wait(run, record, to)
+
+        with patch.object(self.lake, "wait", slow):
+            answer = self.finish(started)
+        self.assertEqual((answer["complete"], answer["ended"]), (True, {}))
+        self.assertEqual(len(self.lake.runs), hosted.TRIES + 2)
+        # Pages that do not belong to the answer are stored again.
+        page = self.page(started)
+        at = self.lake.at / hosted.PAGES / started["folder"] / hosted.PAGE
+        at.write_text("Not finished")
+        self.assertEqual(self.finish(started)["rate"], answer["rate"])
+        self.assertEqual(self.page(started), page)
 
     def test_an_interrupted_evaluation_can_be_finished(self):
         def cut(folder, *parts):
@@ -317,8 +382,17 @@ class Hosted(Tasks):
             0: (1, None, "too much"),
             3: left(3, "arm cup", "arm jug"),
         }
-        hosted._scenes(self.lake, started, shards)
-        self.assertEqual(self.lake.scenes, [self.key(started, n) for n in (1, 2)])
+        load, failures = self.lake.scene, iter([OSError("no network")])
+
+        def scene(*words):
+            load(*words)
+            if error := next(failures, None):
+                shutil.rmtree(words[2] / "playback/model")
+                raise error
+
+        with patch.object(self.lake, "scene", scene):
+            hosted._scenes(self.lake, started, shards)
+        self.assertEqual(self.lake.scenes, [self.key(started, n) for n in (1, 1, 2)])
 
     def test_inputs_keep_their_names(self):
         weights = self.work / "weights.txt"
