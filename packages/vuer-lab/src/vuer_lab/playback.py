@@ -56,7 +56,7 @@ class Track:
             (self.folder / f"{name}.json").write_text(text, encoding="utf-8")
         except Exception as error:
             self._stop(error)
-        self.about, self.rows = None, []
+        self.about, self.rows, self.model = None, [], None
 
     def _start(self, scene):
         self.about, self.rows = None, []

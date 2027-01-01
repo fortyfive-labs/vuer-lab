@@ -1,11 +1,13 @@
 """The pages of a merged evaluation: the score, one square for each start, and every start."""
 
 import csv
+import ctypes
 import hashlib
 import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 import warnings
@@ -506,6 +508,22 @@ class Playback(unittest.TestCase):
         self.assertEqual(calls, [])
         self.mj.mj_forward(self.model, self.now.data)
         self.assertEqual(len(calls), 1)
+
+    def test_a_callback_of_a_c_library_stays(self):
+        name = "libmujoco*.dylib" if sys.platform == "darwin" else "libmujoco*.so*"
+        found = sorted(Path(self.mj.__file__).parent.glob(name))
+        if not found:
+            self.skipTest("the library of MuJoCo is somewhere else")
+        kind = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        calls = []
+        push = kind(lambda model, data: calls.append(1))
+        place = ctypes.c_void_p.in_dll(ctypes.CDLL(str(found[0])), "mjcb_passive")
+        place.value = ctypes.cast(push, ctypes.c_void_p).value
+        self.addCleanup(setattr, place, "value", None)
+        self.assertTrue(self.play(playback.Track(self.out), "seed-1")[0]["files"])
+        calls.clear()
+        self.mj.mj_forward(self.model, self.now.data)
+        self.assertEqual(calls, [1])
 
     def test_a_shard_does_not_keep_any_number_of_scenes(self):
         track = playback.Track(self.out)

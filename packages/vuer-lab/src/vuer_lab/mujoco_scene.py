@@ -36,7 +36,8 @@ _LOOKS = [
         "site": "type group matid pos quat size rgba",
         "mat": """rgba texid texrepeat texuniform emission specular shininess reflectance
             metallic roughness""",
-        "light": "active mode type pos dir ambient diffuse specular intensity cutoff",
+        "light": """active mode type castshadow pos dir ambient diffuse specular intensity
+            attenuation cutoff exponent bulbradius range""",
     }.items()
     for what in names.split()
 ]
@@ -158,7 +159,12 @@ def where(data, places, loose):
 
 def looks(model) -> bytes:
     """What no joint changes, but a task may: colours, sizes, fixed places and lights."""
-    return b"".join(getattr(model, name).tobytes() for name in _LOOKS)
+    head = model.vis.headlight
+    colours = (head.ambient, head.diffuse, head.specular, np.array(head.active))
+    return b"".join(
+        array.tobytes()
+        for array in (*(getattr(model, name) for name in _LOOKS), *colours)
+    )
 
 
 def stamp(model, *more) -> int:
@@ -172,14 +178,16 @@ def stamp(model, *more) -> int:
 def open_scene(file):
     """Raise an error if MuJoCo cannot open it.
 
-    To open a scene, MuJoCo runs a step of it. The callbacks of a task take no part.
+    To open a scene, MuJoCo runs a step of it. The callbacks that a task has set in Python
+    take no part. One that a C library has set itself cannot be read here, so it stays.
     """
     import mujoco
 
     kinds = [name[4:] for name in dir(mujoco) if name.startswith("set_mjcb_")]
     callbacks = {kind: getattr(mujoco, f"get_{kind}")() for kind in kinds}
+    callbacks = {kind: call for kind, call in callbacks.items() if call is not None}
     try:
-        for kind in kinds:
+        for kind in callbacks:
             getattr(mujoco, f"set_{kind}")(None)
         mujoco.MjModel.from_xml_path(str(file))
     finally:

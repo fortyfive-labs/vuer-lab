@@ -290,7 +290,7 @@ def _shown(folders, played):
     """What is in ``starts/``, and what is not in the playback."""
     text = "Every start with its curves"
     if not played:
-        return text
+        return text + ", without a playback"
     text += ", to play back"
     if without := len(folders) - len(played):
         text += f" ({without} of them without a playback)"
