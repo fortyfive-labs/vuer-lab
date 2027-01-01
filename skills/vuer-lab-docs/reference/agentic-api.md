@@ -26,6 +26,7 @@ Call `Observe` for a snapshot reference and subscribe to execution events.
 `GetExecution` to retrieve the final outcome or recover after a missed event.
 The application provides handlers for the simulator or robot.
 
+[unroll and agentic.unroll (preview)](agentic-api-unroll.md) ·
 [Tool and event contracts](agentic-api-design.md) ·
 [Tool runtime status](agentic-api-implementation-status.md) ·
 [Agentic Robotics Master Plan](agentic-api-master-plan.md)
