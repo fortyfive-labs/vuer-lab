@@ -616,6 +616,49 @@ print(merged["rate"], merged["missing"], merged["unfinished"])
 - `verify` and `upload` take the merged folder like any other run. It keeps the plan and the
   ledgers of all attempts.
 
+**Let DreamLake run it.** One command draws new starts, runs the task on your team's compute and
+shows the score. Your computer needs `dl`, a login and [uv](https://docs.astral.sh/uv/), and
+neither this package nor a simulator.
+
+```sh
+dl bundle run 'my-team/yam-tasks@15#cube-lift' policy.py --episodes 100
+```
+
+```text
+Evaluation  cube-lift-7f3a91c2
+Task        my-team/yam-tasks@15#cube-lift
+Policy      policy.py  sha256:be74c7b89881…
+Starts      drawn at random
+Score       87 of 100 starts passed, 87% (95% interval 79% to 92%)
+Failed      not_held_above_table 13
+Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a91c2?view=visualize
+```
+
+- **The policy** is one `.py` file, `oracle` or `nop`. Give it other files, such as a checkpoint,
+  with `--input NAME=FILE`. NumPy, MuJoCo and PyTorch are there.
+- **Compare two policies** on the same starts with `--seeds 7,11,13`. Without it every evaluation
+  has new ones, at most 1000.
+- **Which machine** is in a run config, for `--config run.yaml`. Without one it is the compute that
+  `dl lakeshore use` has chosen, with 4 CPUs and 8 GiB for each run, and an hour.
+
+  ```yaml
+  compute: my-team/production
+  resources: {cpu: 8, memory: 16GiB, gpu: 1}
+  timeout_s: 600
+  ```
+
+- **Up to 20 runs at the same time** share the starts, as a rule 5 or more each. A run that the
+  platform lost is tried again, a few times while you wait. One that used up its time, memory or
+  disk is not, and its starts have no result. Then there is no pass rate, only the results of the
+  other runs.
+- **You need not wait.** With `--detach`, or after Ctrl-C, runs that have begun go on without your
+  computer. `dl bundle result NAME` waits for the rest, from any computer with your login, starts
+  again what was lost, and fills the page. `dl bundle cancel NAME` stops all runs for good. The same
+  command with the same `--name` finds its evaluation again and starts nothing twice.
+- **The result is in your own Sources.** The first evaluation makes two, both private:
+  `evaluations` has the pages, and `evaluation-files` the policy, its files and the bundle.
+- **The policy is kept apart** from the task, the starts and the score. It can reach the internet.
+
 **See the result in a DreamLake Source.** `vuer-lab upload runs/3 my-team/evaluations` copies the
 merged folder. Open it there and choose **Visualize**:
 

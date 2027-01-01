@@ -92,7 +92,9 @@ def _title(answer, planned):
 
 def _starts(out, number, results, runs):
     """One folder for each start that has numbers. Returns their names, and the playbacks."""
+    runs = list(runs)
     files = {at.stem: at for run in runs for at in (run / FOLDER).glob("seed-*.json")}
+    scenes = _scenes(run / FOLDER for run in runs)
     digits = max(3, len(str(len(number))))
     folders, played, curves = {}, [], set()
     for trial, ledger in episodes(out):
@@ -110,7 +112,9 @@ def _starts(out, number, results, runs):
         columns, track = [], np.empty((ledger.steps, 0))
         if file := files.get(f"seed-{seed}"):
             try:
-                about, columns, track = _playback(out / "starts", file, ledger.steps)
+                about, columns, track = _playback(
+                    out / "starts", file, scenes, ledger.steps
+                )
                 told |= about.pop("view")
                 played.append(about)
             except Exception as error:
@@ -133,7 +137,12 @@ def _starts(out, number, results, runs):
     return folders, played
 
 
-def _playback(out, file, steps):
+def _scenes(folders):
+    """The files of all scenes. One shard may lack those that another one has."""
+    return {at.name: at for folder in folders for at in (folder / MODEL).glob("*")}
+
+
+def _playback(out, file, scenes, steps):
     """What was written down about a start: for its page, its columns, and the rows."""
     about = json.loads(_bytes(file))
     channels, files = about["channels"], about["files"]
@@ -148,7 +157,9 @@ def _playback(out, file, steps):
     for name in files:
         if (out / MODEL / name).exists():
             continue
-        data = _bytes(file.parent / MODEL / name)
+        if name not in scenes:
+            raise ValueError(f"{name} is missing")
+        data = _bytes(scenes[name])
         if name != called(name.partition("-")[0], data, name.rpartition(".")[2]):
             raise ValueError(f"{name} is not complete")
         (out / MODEL).mkdir(parents=True, exist_ok=True)
@@ -233,11 +244,7 @@ def _readme(out, plan, title, answer, number, folders, played):
     fair = len(passed) + len(failed)
     text = [f"# {title}", ""]
     if answer["rate"] is not None:
-        low, high = interval(len(passed), fair)
-        text += [
-            f"**{_percent(answer['rate'])}** (95% interval {low:.0%} to {high:.0%})",
-            "",
-        ]
+        text += [f"**{percent(answer['rate'])}** ({between(len(passed), fair)})", ""]
     policy = plan["policy"]
     name = policy.get("file") or policy["agent"]
     digest = f", `{policy['digest'][7:19]}`" if "digest" in policy else ""
@@ -302,7 +309,13 @@ def _shown(folders, played):
     return text + (f". Not shown: {', '.join(lacks)}" if lacks else "")
 
 
-def _percent(rate):
+def between(passed: int, fair: int) -> str:
+    """How sure a pass rate is, as text."""
+    low, high = interval(passed, fair)
+    return f"95% interval {percent(low)} to {percent(high)}"
+
+
+def percent(rate: float) -> str:
     """As a whole number, but 100% and 0% only if there is no exception."""
     text = f"{rate:.0%}"
     if 0 < rate < 1 and text in ("0%", "100%"):

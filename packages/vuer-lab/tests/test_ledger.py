@@ -28,7 +28,7 @@ from vuer_lab.config import check_seeds, draw_seeds
 from vuer_lab.dash import origin
 from vuer_lab.episodes import check_task, evaluate_episodes
 from vuer_lab.policy_process import PolicyError, PolicyProcess
-from vuer_lab.runs import run_evaluation, verify_run
+from vuer_lab.runs import run_evaluation, send, verify_run
 from vuer_lab.tasks import Ledger
 from vuer_lab.tasks.folders import load_scoring, load_task
 
@@ -277,8 +277,12 @@ class Runs(Tasks):
     def test_the_folder_is_ready_for_dreamlake_and_one_command_uploads_it(self):
         out = self.root / "run"
         mine = self.root / "versions.json"
-        mine.write_text('{"plan": "nightly"}')  # not the plan of an evaluation in shards
-        self.cli("evaluate", "oracle", "--episodes", 3, "--out", out, "--versions", mine)
+        mine.write_text(
+            '{"plan": "nightly"}'
+        )  # not the plan of an evaluation in shards
+        self.cli(
+            "evaluate", "oracle", "--episodes", 3, "--out", out, "--versions", mine
+        )
         report = json.loads((out / "aggregate.json").read_text())
         self.assertTrue(report["complete"])
         self.assertEqual(len(report["rows"]), 3)
@@ -298,6 +302,26 @@ class Runs(Tasks):
         self.assertIn("create runs --visibility private --namespace team", create)
         self.assertIn(f"--to cube-raise/{report['evaluationId'][:8]} -r", upload)
         self.assertIn("NAMESPACE/SOURCE", self.cli("upload", out, "runs", code=2))
+
+    def test_a_folder_with_many_files_is_sent_in_parts(self):
+        out, tools, said = self.root / "many", self.root / "tools", self.root / "parts"
+        for name in ("README.md", "a/1", "a/2", "a/b/3", "a/b/4"):
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_text(name)
+        tools.mkdir()
+        (tools / "dl").write_text(
+            f'#!/bin/sh\n(echo "$5 $7"; cd "$3" && cat $(find . -type f | sort); echo) >> {said}\n'
+            "echo Source: here\n"
+        )
+        (tools / "dl").chmod(0o755)
+        with (
+            patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}),
+            patch("vuer_lab.runs.BATCH", 2),
+        ):
+            self.assertEqual(send(out, "team", "runs", "x/y"), "Source: here")
+        parts = ["a/b/3a/b/4", "a/1a/2", "README.md"]
+        expected = "".join(f"runs x/y\n{part}\n" for part in parts)
+        self.assertEqual(said.read_text(), expected)
 
     def test_every_episode_is_one_dash_run_and_a_failure_there_keeps_the_score(self):
         saved, broken = [], []

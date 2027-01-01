@@ -33,6 +33,7 @@ from .runs import (
 from .tested import NOT_READ, describe_checkout, digest, installed
 
 FORMAT = "vuer-lab.plan/1"
+NAME = re.compile(r"[A-Za-z0-9][\w.-]*", re.ASCII)  # of an evaluation
 _OPEN = {"not_run", "running", "unknown", "interrupted"}  # an episode that never ended
 
 
@@ -88,7 +89,7 @@ def _check(plan: Mapping) -> dict:
     if not isinstance(plan, Mapping) or plan.get("format") != FORMAT:
         raise ValueError(f"This is not a plan that this version can read ({FORMAT})")
     name, shards = plan.get("name"), plan.get("shards")
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]*", name, re.A):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError(
             "An evaluation needs a name of letters, digits, '.', '_' and '-', "
             f"not {name!r}"

@@ -21,7 +21,7 @@ from test_ledger import LIFT, ROOT, STORED
 from test_plans import SEEDS, Shards
 
 from vuer_lab import mujoco_scene, pages, playback
-from vuer_lab.pages import OVERVIEW, interval
+from vuer_lab.pages import OVERVIEW, between, interval
 
 SCENE = """<mujoco><compiler angle="degree"/>
 <asset>
@@ -205,9 +205,10 @@ class Numbers(unittest.TestCase):
         self.assertEqual((round(low, 3), round(high, 3)), (0.563, 0.745))
         self.assertEqual(interval(5, 5)[1], 1.0)
         self.assertEqual(interval(0, 5)[0], 0.0)
+        self.assertEqual(between(1000, 1000), "95% interval over 99% to 100%")
 
     def test_a_rate_is_100_percent_only_without_an_exception(self):
-        shown = [pages._percent(rate) for rate in (1.0, 0.999, 0.66, 0.001, 0.0)]
+        shown = [pages.percent(rate) for rate in (1.0, 0.999, 0.66, 0.001, 0.0)]
         self.assertEqual(shown, ["100%", "over 99%", "66%", "under 1%", "0%"])
 
 
@@ -413,12 +414,16 @@ class Playback(unittest.TestCase):
 
     def test_the_shards_share_their_files(self):
         runs, out = [self.out.parent / name for name in "ab"], self.out.parent / "all"
-        found = []
         for n, run in enumerate(runs):
             self.out = run / playback.FOLDER
             self.model.geom("lamp").size[0] = 0.1 + n / 10
             self.play(playback.Track(self.out), f"seed-{n}")
-            found.append(pages._playback(out, self.out / f"seed-{n}.json", 2)[0])
+        next((runs[0] / playback.FOLDER / "model").glob("mesh-*")).unlink()
+        folders = [run / playback.FOLDER for run in runs]
+        found = [
+            pages._playback(out, at / f"seed-{n}.json", pages._scenes(folders), 2)[0]
+            for n, at in enumerate(folders)
+        ]
         self.assertEqual(len(list((out / "model").glob("scene-*"))), 2)
         self.assertEqual(len(list((out / "model").glob("mesh-*"))), 1)
         for about in found:
@@ -435,7 +440,7 @@ class Playback(unittest.TestCase):
         def refused(text, steps=2, **other):
             file.write_text(json.dumps(about | other))
             with self.assertRaisesRegex(ValueError, text):
-                pages._playback(new, file, steps)
+                pages._playback(new, file, pages._scenes([self.out]), steps)
 
         data = b"print()"
         away = f"../../../evil-{hashlib.sha256(data).hexdigest()[:16]}.py"
@@ -449,13 +454,15 @@ class Playback(unittest.TestCase):
         mesh = next((self.out / "model").glob("mesh*"))
         mesh.write_bytes(b"cut")
         refused("is not complete")
+        mesh.unlink()
+        refused("is missing")
         rows.rename(self.out / "other")
         rows.symlink_to(self.out / "other")
         refused("is a link")
         file.unlink()
         os.mkfifo(file)  # reading it would never end
         with self.assertRaisesRegex(ValueError, "or no file"):
-            pages._playback(new, file, 2)
+            pages._playback(new, file, {}, 2)
 
     def test_an_error_ends_only_the_playback(self):
         track = playback.Track(self.out)
