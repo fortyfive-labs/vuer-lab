@@ -218,7 +218,7 @@ def merge_shards(
     if answer["rate"] is not None:
         (out / REWARD_FILE).write_text(f"{answer['rate']}\n")
     if _is_root():
-        give_to(owner, (*out.rglob("*"), out, *ours))
+        give_to(owner, (*out.rglob("*"), out, *ours), stacklevel=3)
     return answer
 
 
@@ -283,6 +283,8 @@ def _describe_inputs(inputs):
 
 
 def _exact(file):
+    if file.is_symlink():  # a policy's process takes none either
+        raise ValueError(f"{file} is a link. Pass the file it points to")
     if (found := digest(file)) == NOT_READ:
         raise ValueError(f"{file} cannot be read")
     return found
@@ -307,6 +309,11 @@ def _read(plan, run):
     from dreamlake_eval import replay
 
     journal, known = run / LEDGER / "events.jsonl", run / LEDGER / "eval.json"
+    if not os.path.lexists(journal):
+        raise ValueError(
+            f"{run} has no {LEDGER}/events.jsonl. If its attempt left nothing behind, "
+            "leave the folder out and give the number of the attempt in newest"
+        )
     try:
         if journal.is_symlink():
             raise ValueError("events.jsonl is a link")
@@ -317,7 +324,7 @@ def _read(plan, run):
             and json.loads(known.read_bytes())["sequence"] > report["sequence"]
         ):
             raise ValueError("the end of events.jsonl is missing. Copy it again")
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{run} cannot be read: {error}") from error
     jobs = {_job(shard): shard for shard in range(len(plan["shards"]))}
     if report["evaluationId"] != plan["name"] or report["jobId"] not in jobs:

@@ -589,7 +589,8 @@ plan = make_plan(
     name="cube-lift-7f3a", starts="drawn", size=5,
 )
 file = Path("plan.json")
-file.touch(0o600)  # it names the starts, and no policy should read them
+file.touch()
+file.chmod(0o600)  # it names the starts, and no policy should read them
 file.write_text(json.dumps(plan))
 
 # Anywhere, for each of the 20 shards. The second number is the attempt.

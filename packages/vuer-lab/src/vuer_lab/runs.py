@@ -162,13 +162,13 @@ class _Record:
         self.views = [view["directory"] for view in made["views"]]
 
 
-def give_to(owner: os.stat_result, paths) -> None:
+def give_to(owner: os.stat_result, paths, stacklevel=5) -> None:
     """As root: give these files and folders to the owner of another one."""
     try:
         for path in paths:
             os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
     except OSError as error:  # as on some network folders
-        warnings.warn(f"The results stay with root: {error}", stacklevel=5)
+        warnings.warn(f"The results stay with root: {error}", stacklevel=stacklevel)
 
 
 def pass_rate(verdicts) -> float | None:
@@ -360,9 +360,10 @@ def upload(out, source: str) -> str:
     if made.returncode and "already exists" not in made.stderr + made.stdout:
         raise ValueError(f"dl could not make {source}: {made.stderr.strip()}")
     row, run = report["rows"][0], report["evaluationId"]
-    if plan := row["context"].get("plan"):  # two plans may have the same name
-        run += "-" + plan.removeprefix("sha256:")[:6]
-        if not (out / PLAN).is_file():
+    merged = (out / PLAN).is_file()
+    if merged or row["jobId"] != "local":  # two plans may have the same name
+        run += "-" + row["context"]["plan"].removeprefix("sha256:")[:6]
+        if not merged:
             run += f"/{row['jobId']}/{report['jobs'][0]['attemptId']}"
     else:
         run = run[:8]

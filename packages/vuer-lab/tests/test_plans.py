@@ -1,6 +1,7 @@
 """One evaluation in several shards: the plan, the shards, and putting them together."""
 
 import json
+import os
 import shutil
 from unittest.mock import DEFAULT, patch
 
@@ -116,6 +117,12 @@ class Shards(Tasks):
         model.write_bytes(b"weights")
         with self.assertRaisesRegex(ValueError, "inputs here differs from the plan"):
             self.score(plan, 0, inputs={"model": model})
+        link = self.files / "link.py"
+        link.symlink_to(self.policy)
+        for wrong in ({"policy": link}, {"inputs": {"model": link}}):
+            with self.assertRaisesRegex(ValueError, "is a link. Pass the file"):
+                given = {"policy": self.policy, **wrong}
+                make_plan(self.root, "cube-raise", seeds=SEEDS, name="raise-1", **given)
         for value in ("fast", self.files / "no-such.bin"):
             with self.assertRaisesRegex(ValueError, "must be the Path of a file"):
                 self.plan(inputs={"model": value})
@@ -155,8 +162,11 @@ class Shards(Tasks):
             journal.write_text(text)
             with self.assertRaisesRegex(ValueError, "raise-1-1-1 cannot be read"):
                 self.merge(plan, [mine, odd])
-        journal.unlink()
+        journal.write_text("[]\n")
         with self.assertRaisesRegex(ValueError, "raise-1-1-1 cannot be read"):
+            self.merge(plan, [mine, odd])
+        journal.unlink()
+        with self.assertRaisesRegex(ValueError, "number of the attempt in newest"):
             self.merge(plan, [mine, odd])
         self.assertFalse((self.files / "all").exists())
         self.merge(plan, [mine])
@@ -179,7 +189,10 @@ class Shards(Tasks):
         self.assertIn("0 verdicts differ", text)
         again = verify_run(out, load_scoring(self.folder).verify)
         self.assertEqual([result["seed"] for result in again], list(SEEDS))
-        (self.folder / "verifier.py").write_text(VERIFIER.replace("0.5", "5.0"))
+        code = self.folder / "verifier.py"
+        then = code.stat().st_mtime_ns
+        code.write_text(VERIFIER.replace("0.5", "5.0"))
+        os.utime(code, ns=(then, then))  # as for a change within the same second
         text = self.cli("verify", out)
         self.assertIn("0 of 6 fair starts passed", text)
         self.assertIn("6 verdicts differ", text)
@@ -194,9 +207,10 @@ class Shards(Tasks):
         self.assertLessEqual({"plan.json", "events.jsonl", "aggregate.json"}, names)
         self.assertTrue(tested._skipped(out))
         self.assertEqual(tested.describe_checkout(self.root), plan["bundle"])
-        (out / "verifier.py").write_text("")  # then the folder is more than a run
-        self.assertFalse(tested._skipped(out))
-        (out / "verifier.py").unlink()
+        # Other programs write beside a run, as with its videos or while it is saved.
+        (out / "episodes").mkdir()
+        (out / ".aggregate.json.x1").write_text("")
+        self.assertEqual(tested.describe_checkout(self.root), plan["bundle"])
         sent = []
 
         def dl(*words):
