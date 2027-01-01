@@ -616,6 +616,47 @@ print(merged["rate"], merged["missing"], merged["unfinished"])
 - `verify` and `upload` take the merged folder like any other run. It keeps the plan and the
   ledgers of all attempts.
 
+**Let DreamLake run it.** One command draws new starts, runs the task on your team's compute and
+shows the score. Your computer needs `dl`, a login and [uv](https://docs.astral.sh/uv/), and
+neither this package nor a simulator.
+
+```sh
+dl bundle run 'my-team/yam-tasks@15#cube-lift' policy.py --episodes 100
+```
+
+```text
+Evaluation  cube-lift-7f3a
+Task        my-team/yam-tasks@15#cube-lift
+Policy      policy.py  sha256:be74c7b89881…
+Starts      drawn at random
+Score       87 of 100 starts passed, 87% (95% interval 79% to 92%)
+Failed      not_held_above_table 13
+Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a?view=visualize
+```
+
+- **The policy** is one `.py` file, `oracle` or `nop`. Give it other files, such as a checkpoint,
+  with `--input NAME=FILE`. NumPy, MuJoCo and PyTorch are there.
+- **Compare two policies** on the same starts with `--seeds 7,11,13`. Without it every evaluation
+  has new ones, at most 1000.
+- **Which machine** is in a run config, for `--config run.yaml`. Without one it is the compute that
+  `dl lakeshore use` has chosen, with 4 CPUs and 8 GiB for each run, and an hour.
+
+  ```yaml
+  compute: my-team/production
+  resources: {cpu: 8, memory: 16GiB, gpu: 1}
+  timeout_s: 600
+  ```
+
+- **Up to 20 runs at the same time** share the starts, each with at least 5. A run that the platform
+  lost is tried again, twice at most. One that used up its time, memory or disk is not: then there
+  is no pass rate, and the finished starts are in the result.
+- **It goes on without your computer.** `--detach` does not wait. `dl bundle result NAME` waits, from
+  any computer with your login, and `dl bundle cancel NAME` stops it. The same command with the same
+  `--name` finds its evaluation again and starts nothing twice.
+- **The result is private**, in your Source `evaluations`. The policy, its files and the bundle are
+  kept in `evaluation-files`.
+- **The policy is kept apart** from the task, the starts and the score. It can reach the internet.
+
 **See the result in a DreamLake Source.** `vuer-lab upload runs/3 my-team/evaluations` copies the
 merged folder. Open it there and choose **Visualize**:
 

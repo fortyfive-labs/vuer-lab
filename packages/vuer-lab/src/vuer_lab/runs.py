@@ -29,6 +29,7 @@ from .tested import describe_files, digest
 PLAN = f"{LEDGER}/plan.json"  # only in the folder of an evaluation that ran in shards
 REWARD_FILE = "reward.txt"
 STARTS = ("practice", "given", "drawn")
+BATCH = 1000  # files that ``dl`` takes at once
 
 
 def _digest(path):
@@ -368,34 +369,62 @@ def upload(out, source: str) -> str:
         raise ValueError(f"Name the Source as NAMESPACE/SOURCE, not {source!r}")
     if not (out / "aggregate.json").is_file():
         raise ValueError(f"{out} is not a finished run of vuer-lab evaluate")
-    if shutil.which("dl") is None:
-        raise ValueError("Uploading needs the DreamLake command, dl, and a login")
     report = json.loads((out / "aggregate.json").read_text(encoding="utf-8"))
-    at = ["--namespace", namespace]
-    made = _dl("source", "create", name, "--visibility", "private", *at)
-    if made.returncode and "already exists" not in made.stderr + made.stdout:
-        raise ValueError(f"dl could not make {source}: {made.stderr.strip()}")
-    row, run = report["rows"][0], report["evaluationId"]
     merged = (out / PLAN).is_file()
-    if merged and not made.returncode:  # a new Source shows all its evaluations
-        from .pages import OVERVIEW
-
-        with TemporaryDirectory() as folder:
-            (Path(folder) / ".dreamrc").write_text(OVERVIEW, encoding="utf-8")
-            _dl("source", "upload", f"{folder}/.dreamrc", "--source", name, *at)
+    make_source(namespace, name, overview=merged)
+    row, run = report["rows"][0], report["evaluationId"]
     if merged or row["jobId"] != "local":  # two plans may have the same name
         run += "-" + row["context"]["plan"].removeprefix("sha256:")[:6]
         if not merged:
             run += f"/{row['jobId']}/{report['jobs'][0]['attemptId']}"
     else:
         run = run[:8]
-    folder = f"{row['caseId']}/{run}"
-    sent = _dl(
-        "source", "upload", str(out), "--source", name, "--to", folder, "-r", *at
-    )
-    if sent.returncode:
-        raise ValueError(f"dl could not upload {out}: {sent.stderr.strip()}")
+    return send(out, namespace, name, f"{row['caseId']}/{run}")
+
+
+def make_source(namespace: str, name: str, *, overview=False) -> None:
+    """Make a private Source if there is none, perhaps with a page for all evaluations."""
+    if shutil.which("dl") is None:
+        raise ValueError("Uploading needs the DreamLake command, dl, and a login")
+    at = ("--namespace", namespace)
+    made = _dl("source", "create", name, "--visibility", "private", *at)
+    if made.returncode and "already exists" not in made.stderr + made.stdout:
+        raise ValueError(f"dl could not make {namespace}/{name}: {made.stderr.strip()}")
+    if overview and not made.returncode:
+        from .pages import OVERVIEW
+
+        with TemporaryDirectory() as folder:
+            (Path(folder) / ".dreamrc").write_text(OVERVIEW, encoding="utf-8")
+            _dl("source", "upload", f"{folder}/.dreamrc", "--source", name, *at)
+
+
+def send(out, namespace: str, name: str, folder: str) -> str:
+    """Copy the files of ``out`` to a folder of a Source and return what ``dl`` says."""
+    out, to = Path(out), ("--source", name, "--to", folder, "-r")
+    files = [path for path in out.rglob("*") if path.is_file()]
+    # The ones at the top are the last: what they name is there then.
+    files.sort(key=lambda path: (-len(path.relative_to(out).parts), path))
+    with TemporaryDirectory() as batches:
+        for start in range(0, max(1, len(files)), BATCH):
+            part = out
+            if len(files) > BATCH:
+                part = Path(batches, str(start))
+                for path in files[start : start + BATCH]:
+                    at = part / path.relative_to(out)
+                    at.parent.mkdir(parents=True, exist_ok=True)
+                    link(path, at)
+            sent = _dl("source", "upload", str(part), *to, "--namespace", namespace)
+            if sent.returncode:
+                raise ValueError(f"dl could not upload {out}: {sent.stderr.strip()}")
     return (sent.stdout.strip() or sent.stderr.strip()).splitlines()[-1]
+
+
+def link(file, to) -> None:
+    """The same file at another place, without a copy if that can be."""
+    try:
+        os.link(file, to)
+    except OSError:
+        shutil.copyfile(file, to)
 
 
 def _dl(*words):
