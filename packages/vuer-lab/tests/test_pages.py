@@ -1,8 +1,10 @@
 """The pages of a merged evaluation: the score, one square for each start, and every start."""
 
 import csv
+import hashlib
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -285,10 +287,11 @@ class Playback(unittest.TestCase):
         self.assertEqual(shown.light_castshadow.tolist(), [1, 0])
         # Without the hidden one, and with the site. The clear one could be shown later.
         self.assertEqual(shown.ngeom, self.model.ngeom - 1 + 1)
-        red = shown.geom_rgba[(shown.geom_rgba[:, :3] == [1, 0, 0]).all(1)]
-        np.testing.assert_allclose(
-            red, [[1, 0, 0, 0.5]]
-        )  # not the colour of its material
+        # The view takes the colour of a material before the one of the geom.
+        red = np.flatnonzero((shown.mat_rgba[:, :3] == [1, 0, 0]).all(1))
+        self.assertEqual(shown.mat_rgba[red].tolist(), [[1, 0, 0, 0.5]])
+        self.assertEqual((shown.geom_matid == red[0]).sum(), 1)
+        self.assertGreaterEqual(shown.mat_texid[red[0]].max(), 0)
 
     def test_a_mesh_and_a_terrain_keep_their_look(self):
         """Each corner has the same point, normal and place in the picture as before."""
@@ -394,60 +397,115 @@ class Playback(unittest.TestCase):
         self.assertEqual(
             pages._shown({1: "", 2: ""}, [about | {"away": 4}]),
             "Every start with its curves, to play back (1 of them without a playback). Not "
-            "shown: 4 things without room, tendons, colours, sizes and fixed things that "
-            "change during an episode",
+            "shown: 4 things without room, tendons, changes during an episode that no joint "
+            "makes, such as of a colour",
         )
 
+    def test_a_change_of_a_picture_is_named_too(self):
+        track = playback.Track(self.out)
+        track(self.now, 0)
+        self.now.model.tex_data[:5] += 9
+        track.save("seed-1")
+        about = json.loads((self.out / "seed-1.json").read_text())
+        self.assertEqual(about["hidden"], ["changes"])
+
     def test_the_shards_share_their_files(self):
-        runs, out = [self.out.parent / name for name in "abcd"], self.out.parent / "all"
+        runs, out = [self.out.parent / name for name in "ab"], self.out.parent / "all"
         found = []
         for n, run in enumerate(runs):
             self.out = run / playback.FOLDER
-            if n == 1:
-                self.model.geom("lamp").size[0] = 0.2
+            self.model.geom("lamp").size[0] = 0.1 + n / 10
             self.play(playback.Track(self.out), f"seed-{n}")
-            if n == 2:
-                next(iter((self.out / "model").glob("mesh*"))).write_bytes(b"cut")
-            if n == 3:
-                file = self.out / "seed-3.npy"
-                file.rename(self.out / "other")
-                file.symlink_to(self.out / "other")
-            if n < 2:
-                found.append(pages._playback(out, self.out / f"seed-{n}.npy", 2))
+            found.append(pages._playback(out, self.out / f"seed-{n}.json", 2)[0])
         self.assertEqual(len(list((out / "model").glob("scene-*"))), 2)
         self.assertEqual(len(list((out / "model").glob("mesh-*"))), 1)
-        for about, _, _ in found:
+        for about in found:
             at = out / about["view"]["model"]["path"]
             files = about["view"]["model"]["files"]
             self.assertTrue(all((at.parent / file).is_file() for file in files))
             self.mj.MjModel.from_xml_path(str(at))
-        for n, text in ((2, "is not complete"), (3, "is a link")):
-            at = runs[n] / playback.FOLDER / f"seed-{n}.npy"
-            with self.assertRaisesRegex(ValueError, text):
-                pages._playback(self.out.parent / "new", at, 2)
-        with self.assertRaisesRegex(ValueError, "does not fit"):
-            pages._playback(out, runs[0] / playback.FOLDER / "seed-0.npy", 3)
 
-    def test_a_scene_that_cannot_be_written_only_ends_the_playback(self):
+    def test_a_merge_takes_only_what_a_shard_writes(self):
+        self.play(playback.Track(self.out), "seed-1")
+        file, rows = self.out / "seed-1.json", self.out / "seed-1.npy"
+        about, new = json.loads(file.read_text()), self.out.parent / "all/starts"
+
+        def refused(text, steps=2, **other):
+            file.write_text(json.dumps(about | other))
+            with self.assertRaisesRegex(ValueError, text):
+                pages._playback(new, file, steps)
+
+        data = b"print()"
+        away = f"../../../evil-{hashlib.sha256(data).hexdigest()[:16]}.py"
+        (self.out / "model" / away).write_bytes(data)
+        refused("not of a scene", files=[about["files"][0], away])
+        refused("not of a scene", files=[])
+        refused("not of a scene", files=about["files"][1:])
+        refused("something unknown", hidden=["[x](y)"])
+        refused("does not fit", steps=3)
+        refused("does not fit", channels=[])
+        mesh = next((self.out / "model").glob("mesh*"))
+        mesh.write_bytes(b"cut")
+        refused("is not complete")
+        rows.rename(self.out / "other")
+        rows.symlink_to(self.out / "other")
+        refused("is a link")
+        file.unlink()
+        os.mkfifo(file)  # reading it would never end
+        with self.assertRaisesRegex(ValueError, "or no file"):
+            pages._playback(new, file, 2)
+
+    def test_an_error_ends_only_the_playback(self):
         track = playback.Track(self.out)
         self.play(track, "seed-1")
         broken = patch.object(mujoco_scene, "where", side_effect=MemoryError("full"))
-        with broken, self.assertWarnsRegex(UserWarning, "No playback of this run"):
+        with (
+            broken,
+            self.assertWarnsRegex(UserWarning, "No playback from this start on"),
+        ):
             track(self.now, 0)
-        self.assertFalse(self.out.exists())  # the ledger may need the space
         track(self.now, 1)
         track.save("seed-2")
+        self.assertEqual([file.name for file in self.out.glob("*.npy")], ["seed-1.npy"])
         with (
             broken,
             warnings.catch_warnings(),
             patch("sys.stderr", io.StringIO()) as said,
         ):
             warnings.simplefilter("error")
-            playback.Track(self.out)(self.now, 0)
-        self.assertIn("No playback of this run", said.getvalue())
+            track.off = False
+            track(self.now, 0)
+        self.assertIn("No playback from this start on", said.getvalue())
         other = playback.Track(self.out)  # another simulator
         other(SimpleNamespace(model=object()), 0)
         other.save("seed-3")
+
+    def test_a_full_disk_is_for_the_ledger(self):
+        track = playback.Track(self.out)
+        self.play(track, "seed-1")
+        with (
+            patch.object(playback, "SPARE", 10**18),
+            self.assertWarnsRegex(UserWarning, "not enough space"),
+        ):
+            track(self.now, 0)
+        self.assertFalse(self.out.exists())
+
+    def test_a_folder_that_was_there_stays(self):
+        self.out.mkdir()
+        (self.out / "my-video.mp4").write_text("mine")
+        with self.assertWarnsRegex(UserWarning, "FileExistsError"):
+            playback.Track(self.out)(self.now, 0)
+        self.assertEqual([file.name for file in self.out.iterdir()], ["my-video.mp4"])
+
+    def test_the_callbacks_of_a_task_are_not_called(self):
+        calls = []
+        self.mj.set_mjcb_passive(lambda model, data: calls.append(model))
+        self.addCleanup(self.mj.set_mjcb_passive, None)
+        about = self.play(playback.Track(self.out), "seed-1")[0]
+        self.assertTrue(about["files"])
+        self.assertEqual(calls, [])
+        self.mj.mj_forward(self.model, self.now.data)
+        self.assertEqual(len(calls), 1)
 
     def test_a_shard_does_not_keep_any_number_of_scenes(self):
         track = playback.Track(self.out)
@@ -455,7 +513,7 @@ class Playback(unittest.TestCase):
         self.model.geom("lamp").size[0] = 0.2
         with (
             patch.object(playback, "MOST", track.size + 10),
-            self.assertWarnsRegex(UserWarning, "No playback of the later starts"),
+            self.assertWarnsRegex(UserWarning, "each start has another scene"),
         ):
             track(self.now, 0)
         track(self.now, 1)

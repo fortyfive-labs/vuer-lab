@@ -625,10 +625,11 @@ merged folder. Open it there and choose **Visualize**:
   other simulators show only the curves.
 - **The scene is copied too**, with its meshes and pictures. Whoever can open the Source can
   open them, so make it as private as the bundle.
-- **A large scene is made smaller**, to about 16 MB, or 24 MB with a heavy robot. Its meshes get
-  coarser first. Then things are left out, far ones before near ones, but nothing that moves.
-- **Not in the playback:** cloth and other soft bodies, tendons, and colours or sizes that change
-  during an episode. The page names what is missing.
+- **A large scene is made smaller**, to about 16 MB. Its meshes get coarser first. Then things are
+  left out, far ones before near ones. Nothing that moves is left out, so a scene where that alone
+  is larger stays larger.
+- **Not in the playback:** cloth and other soft bodies, tendons, and what changes during an
+  episode without a joint, such as a colour. The page names what is missing.
 - **`policy/`** has the policy that was scored, if you gave it to `merge_shards`.
 - **A Source that `upload` makes** also shows all its evaluations below each other. An existing
   Source keeps its own `.dreamrc`.

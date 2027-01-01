@@ -8,7 +8,9 @@ import csv
 import io
 import json
 import math
+import re
 import shutil
+import stat
 from collections import Counter
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from .mujoco_scene import called
 from .playback import FOLDER, MODEL, tell
 from .runs import episodes
 
+_FILE = re.compile(r"(scene|mesh|texture)-[0-9a-f]{16}\.(xml|msh|png)")
 WIDE = 10  # starts in one row of the grid
 LISTED = 50  # failed starts that the page names
 STATUS = {"passed": "passed", "failed": "failed", "not_evaluated": "skipped"}
@@ -26,7 +29,7 @@ STATUS = {"passed": "passed", "failed": "failed", "not_evaluated": "skipped"}
 HIDDEN = {
     "soft": "cloth and other soft bodies",
     "tendons": "tendons",
-    "changes": "colours, sizes and fixed things that change during an episode",
+    "changes": "changes during an episode that no joint makes, such as of a colour",
 }
 # Every evaluation of a Source, one below the other. It belongs in the root of the Source.
 OVERVIEW = """version: 1
@@ -89,7 +92,7 @@ def _title(answer, planned):
 
 def _starts(out, number, results, runs):
     """One folder for each start that has numbers. Returns their names, and the playbacks."""
-    files = {at.stem: at for run in runs for at in (run / FOLDER).glob("seed-*.npy")}
+    files = {at.stem: at for run in runs for at in (run / FOLDER).glob("seed-*.json")}
     digits = max(3, len(str(len(number))))
     folders, played, curves = {}, [], set()
     for trial, ledger in episodes(out):
@@ -132,12 +135,16 @@ def _starts(out, number, results, runs):
 
 def _playback(out, file, steps):
     """What was written down about a start: for its page, its columns, and the rows."""
-    about = json.loads(_bytes(file.with_suffix(".json")))
+    about = json.loads(_bytes(file))
     channels, files = about["channels"], about["files"]
     columns = [c for made in channels for c in made.get("cols") or [made["col"]]]
-    rows = np.load(io.BytesIO(_bytes(file)))
+    rows = np.load(io.BytesIO(_bytes(file.with_suffix(".npy"))))
     if rows.dtype != np.float32 or rows.shape != (steps, len(columns)):
         raise ValueError("it does not fit to the numbers of the start")
+    if not files or not all(map(_FILE.fullmatch, files)) or files[0][:5] != "scene":
+        raise ValueError("it names files that are not of a scene")
+    if not set(about["hidden"]) <= HIDDEN.keys():
+        raise ValueError("it lacks something unknown")
     for name in files:
         if (out / MODEL / name).exists():
             continue
@@ -154,8 +161,8 @@ def _playback(out, file, steps):
 
 
 def _bytes(file):
-    if file.is_symlink():
-        raise ValueError(f"{file.name} is a link")
+    if not stat.S_ISREG(file.lstat().st_mode):
+        raise ValueError(f"{file.name} is a link, or no file")
     return file.read_bytes()
 
 

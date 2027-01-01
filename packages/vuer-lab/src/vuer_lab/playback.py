@@ -16,17 +16,18 @@ from . import mujoco_scene as scenes
 
 FOLDER, MODEL = "playback", "model"  # in the folder of a run
 MOST = 10 * scenes.BUDGET  # bytes of all scenes, if every start has another one
+SPARE = 100_000_000  # bytes on the disk that are not for a playback, but for the ledger
 
 
 class Track:
     """Writes down where everything is at every step, and the scene.
 
-    The score never depends on it. If something goes wrong, there is a warning and no
-    playback.
+    The score never depends on it. If something goes wrong, there is a warning, and this
+    start and the later ones have no playback.
     """
 
     def __init__(self, folder):
-        self.folder, self.off, self.size = Path(folder), False, 0
+        self.folder, self.off, self.size = Path(folder), False, None
         self.export, self.about, self.rows = scenes.Exporter(), None, []
 
     def __call__(self, scene, step):
@@ -47,7 +48,8 @@ class Track:
         if self.off or not self.about:
             return
         try:
-            if self.changes:
+            solid = scenes.stamp(self.model, "hfield_data")
+            if self.changes or solid != self.solid:
                 self.about["hidden"].append("changes")
             np.save(self.folder / f"{name}.npy", np.stack(self.rows))
             text = json.dumps(self.about)
@@ -62,24 +64,25 @@ class Track:
         if type(model).__name__ != "MjModel" or type(data).__name__ != "MjData":
             self.off = True  # another simulator
             return
-        import mujoco
-
         files = self.export(model)
-        if not self.folder.exists():  # it tells where a start begins
+        if self.size is None:  # the policy must not see where a start begins
             self.folder.mkdir(mode=0o700, parents=True)
+            self.size = 0
             (self.folder / MODEL).mkdir()
         new = {k: v for k, v in files.items() if not (self.folder / MODEL / k).exists()}
-        self.size += sum(map(len, new.values()))
-        if self.size > MOST:
-            self.off = True
-            tell("No playback of the later starts: each one has another scene")
-            return
+        size = sum(map(len, new.values()))
+        if self.size + size > MOST:
+            raise ValueError("each start has another scene")
+        if shutil.disk_usage(self.folder).free < size + SPARE:
+            raise OSError("there is not enough space on the disk")
         for name, data in new.items():
             (self.folder / MODEL / name).write_bytes(data)
-        if (first := next(iter(files))) in new:  # can it be opened?
-            mujoco.MjModel.from_xml_path(str(self.folder / MODEL / first))
+        self.size += size
+        if (first := next(iter(files))) in new:
+            scenes.open_scene(self.folder / MODEL / first)
         self.columns, self.looks = scenes.columns(model), scenes.looks(model)
-        self.changes = False
+        self.model, self.changes = model, False
+        self.solid = scenes.stamp(model, "hfield_data")
         self.about = {
             "files": list(files),
             "channels": scenes.channels(model),
@@ -90,8 +93,11 @@ class Track:
 
     def _stop(self, error):
         self.off = True
-        shutil.rmtree(self.folder, ignore_errors=True)  # the ledger may need the space
-        tell(f"No playback of this run: {error!r}")
+        if isinstance(error, OSError) and self.size is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)  # for the ledger
+            tell(f"No playback of this run: {error!r}")
+        else:
+            tell(f"No playback from this start on: {error!r}")
 
 
 def tell(text):

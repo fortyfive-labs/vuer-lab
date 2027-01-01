@@ -27,6 +27,21 @@ _SOLID = """names jnt_type jnt_bodyid geom_type geom_bodyid geom_dataid mesh_ver
     mesh_face mesh_texcoord tex_data""".split()
 
 
+_LOOKS = [
+    f"{kind}_{what}"
+    for kind, names in {
+        "body": "pos quat",
+        "jnt": "pos axis",
+        "geom": "type group dataid matid pos quat size rgba",
+        "site": "type group matid pos quat size rgba",
+        "mat": """rgba texid texrepeat texuniform emission specular shininess reflectance
+            metallic roughness""",
+        "light": "active mode type pos dir ambient diffuse specular intensity cutoff",
+    }.items()
+    for what in names.split()
+]
+
+
 class Exporter:
     """Writes the scene of each start. What did not change is not computed again."""
 
@@ -36,11 +51,8 @@ class Exporter:
 
     def __call__(self, model) -> dict[str, bytes]:
         """The files of the scene, the scene itself first. Their names tell what is in them."""
-        stamp = 0
-        for name in _SOLID:
-            stamp = zlib.crc32(np.ascontiguousarray(getattr(model, name)), stamp)
-        if stamp != self.stamp:
-            self.stamp, self.known = stamp, {}
+        if (now := stamp(model)) != self.stamp:
+            self.stamp, self.known = now, {}
             self.away, self.level = self._choose(model)
         kept = [g for g in _geoms(model) if g not in self.away]
         names = {k: v for g in kept for k, v in self._needs(model, "geom", g).items()}
@@ -145,13 +157,34 @@ def where(data, places, loose):
 
 
 def looks(model) -> bytes:
-    """All that no joint changes, but a task may: colours, sizes and fixed places."""
-    return b"".join(
-        getattr(model, f"{kind}_{what}").tobytes()
-        for kind, all_ in (("body", "pos quat"), ("geom", "pos quat size rgba matid"),
-                           ("site", "pos quat size rgba matid"), ("mat", "rgba texid"))
-        for what in all_.split()
-    )  # fmt: skip
+    """What no joint changes, but a task may: colours, sizes, fixed places and lights."""
+    return b"".join(getattr(model, name).tobytes() for name in _LOOKS)
+
+
+def stamp(model, *more) -> int:
+    """Another number if a mesh or a picture is another one."""
+    number = 0
+    for name in (*_SOLID, *more):
+        number = zlib.crc32(np.ascontiguousarray(getattr(model, name)), number)
+    return number
+
+
+def open_scene(file):
+    """Raise an error if MuJoCo cannot open it.
+
+    To open a scene, MuJoCo runs a step of it. The callbacks of a task take no part.
+    """
+    import mujoco
+
+    kinds = [name[4:] for name in dir(mujoco) if name.startswith("set_mjcb_")]
+    callbacks = {kind: getattr(mujoco, f"get_{kind}")() for kind in kinds}
+    try:
+        for kind in kinds:
+            getattr(mujoco, f"set_{kind}")(None)
+        mujoco.MjModel.from_xml_path(str(file))
+    finally:
+        for kind, callback in callbacks.items():
+            getattr(mujoco, f"set_{kind}")(callback)
 
 
 def not_shown(model) -> list[str]:
@@ -358,12 +391,14 @@ def _assets(model, geoms, sites, files, assets):
         made.set("type", "2d" if model.tex_type[i] == 0 else "cube")
         if model.tex_type[i] and model.tex_height[i] == 6 * model.tex_width[i]:
             made.attrib |= {"gridsize": "6 1", "gridlayout": "RLUDFB"}
-    used = {*model.geom_matid[geoms].tolist(), *model.site_matid[sites].tolist()}
-    for m in sorted(used - {-1}):
-        made = ET.SubElement(assets, "material", name=f"material{m}")
-        for key in ("rgba", "emission", "specular", "shininess", "reflectance",
+    used = {_material(model, "geom", g) for g in geoms}
+    used |= {_material(model, "site", i) for i in sites}
+    for name, m, rgba in sorted(used - {None}):
+        made = ET.SubElement(assets, "material", name=name)
+        for key in ("emission", "specular", "shininess", "reflectance",
                     "metallic", "roughness", "texrepeat"):  # fmt: skip
             made.set(key, _text(getattr(model, f"mat_{key}")[m]))
+        made.set("rgba", rgba)
         made.set("texuniform", "true" if model.mat_texuniform[m] else "false")
         if (t := _picture(model, m)) is not None:
             made.set("texture", f"texture{t}")
@@ -375,6 +410,21 @@ def _assets(model, geoms, sites, files, assets):
             made.set("ncol", str(len(heights[0])))
             made.set("size", _text(size))
             made.set("elevation", _text(heights.ravel()))
+
+
+def _material(model, kind, i):
+    """The name of the material of a geom or a site, its number, and its colour.
+
+    A geom may have a colour of its own beside its material. MuJoCo takes that one, and the
+    view takes the one of the material. So it gets a material with its colour.
+    """
+    m = int(getattr(model, f"{kind}_matid")[i])
+    if m < 0:
+        return None
+    own = getattr(model, f"{kind}_rgba")[i]
+    if np.array_equal(own, _PLAIN):
+        return f"material{m}", m, _text(model.mat_rgba[m])
+    return f"material{m} {_text(own)}", m, _text(own)
 
 
 def _hill(model, g):
@@ -405,9 +455,9 @@ def _joint(model, j, body):
 
 def _shape(model, kind, i, body):
     """A geom, or a site as a geom, because the view draws no sites."""
-    type_, pos, quat, size, material, rgba = (
+    type_, pos, quat, size, rgba = (
         getattr(model, f"{kind}_{key}")[i]
-        for key in ("type", "pos", "quat", "size", "matid", "rgba")
+        for key in ("type", "pos", "quat", "size", "rgba")
     )
     name = _TYPES[int(type_)]
     made = ET.SubElement(
@@ -426,9 +476,10 @@ def _shape(model, kind, i, body):
     else:
         made.set("size", _text(size))
     made.set("pos", _text(pos))
-    made.set("rgba", _text(rgba))
-    if material >= 0:
-        made.set("material", f"material{material}")
+    if material := _material(model, kind, i):
+        made.set("material", material[0])
+    else:
+        made.set("rgba", _text(rgba))
 
 
 def _light(model, i, body):

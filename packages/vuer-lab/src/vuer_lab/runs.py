@@ -423,7 +423,8 @@ def _journals(out):
 
 
 def _events(path):
-    lines = path.read_text(encoding="utf-8").splitlines()
+    # Not splitlines(), which also splits at characters that JSON leaves in a text.
+    lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
     for number, line in enumerate(lines, 1):
         try:
             yield json.loads(line)
