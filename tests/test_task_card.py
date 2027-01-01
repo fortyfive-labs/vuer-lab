@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from vuer_env import task_card
@@ -46,6 +48,16 @@ def test_a_variable_without_a_value_and_a_value_without_a_variable_fail(tmp_path
 def test_a_text_without_variables_does_not_run_the_code(tmp_path):
     task(tmp_path, "Go.\n", "Fails.\n", code="raise RuntimeError")
     assert task_card.instruction(tmp_path) == "Go.\n"
+
+
+def test_a_limit_that_changed_within_the_same_second_is_the_new_one(tmp_path):
+    task(tmp_path, "Keep it within {{box_moved}}.", "Fails.")
+    assert task_card.instruction(tmp_path) == "Keep it within 3 cm."
+    code = tmp_path / "verifier.py"
+    then = code.stat().st_mtime_ns
+    code.write_text(CODE.replace("0.03", "0.05"))
+    os.utime(code, ns=(then, then))
+    assert task_card.instruction(tmp_path) == "Keep it within 5 cm."
 
 
 def test_a_task_without_code_is_still_a_task_card(tmp_path):

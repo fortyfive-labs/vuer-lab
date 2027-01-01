@@ -168,6 +168,11 @@ class Shards(Tasks):
         journal.unlink()
         with self.assertRaisesRegex(ValueError, "number of the attempt in newest"):
             self.merge(plan, [mine, odd])
+        if os.geteuid():  # its results may be there, so nobody should leave it out
+            journal.parent.chmod(0)
+            with self.assertRaisesRegex(ValueError, "cannot be read: .*Permission"):
+                self.merge(plan, [mine, odd])
+            journal.parent.chmod(0o700)
         self.assertFalse((self.files / "all").exists())
         self.merge(plan, [mine])
         loose = self.plan(name="loose", packages={})

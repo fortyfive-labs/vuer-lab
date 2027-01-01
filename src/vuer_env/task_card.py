@@ -44,7 +44,9 @@ def values(folder):
         return {}
     spec = importlib.util.spec_from_file_location("_task_card_verifier", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Not from __pycache__, which can be older than a file that just changed.
+    code = compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+    exec(code, module.__dict__)
     return dict(getattr(module, "VARIABLES", {}))
 
 
