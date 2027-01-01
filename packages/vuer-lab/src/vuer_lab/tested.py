@@ -12,6 +12,7 @@ from .tasks.providers import TaskProvider
 
 PACKAGES = ("vuer-lab", "vuer-env", "mujoco")
 SKIPPED = {"__pycache__", ".git", ".dreamlake", "node_modules", "MUJOCO_LOG.TXT"}
+OF_A_RUN = {"ledger", "aggregate.json", "cicd.json", ".dreamrc", "reward.txt"}
 NAMED = 20  # files that the record names
 NOT_READ = "not read"
 
@@ -70,10 +71,10 @@ def digest(path, known: dict | None = None) -> str:
     return _whole(path, _walk(path), known)
 
 
-def installed() -> dict[str, str]:
-    """The versions of the packages that a score depends on."""
+def installed(names: Iterable[str] = PACKAGES) -> dict[str, str]:
+    """The versions of these packages, by default of the ones that a score depends on."""
     found = {}
-    for name in PACKAGES:
+    for name in names:
         try:
             found[name] = version(name)
         except PackageNotFoundError:
@@ -84,12 +85,17 @@ def installed() -> dict[str, str]:
 def describe_checkout(root) -> dict:
     """The published version in a folder, if it was pulled, and a digest over all its files."""
     root, index, _ = _read_bundle(root)
-    own = root / ".dreamlake"
+    own, known = root / ".dreamlake", {}
     places = (root, own / "bundle-index.json", *(own / "refs").glob("*/*"))
+    files = _whole(root, {file for at in places for file in _walk(at)}, known)
+    for file, found in known.items():
+        # A folder that is linked twice counts with its name. All others must be read.
+        if found == NOT_READ and not (os.path.isdir(file) and os.access(file, os.R_OK)):
+            raise ValueError(f"{file} cannot be read, so nobody knows what it is")
     return {
         "ref": index.get("ref"),
         "hash": index.get("effectiveHash") or index.get("rootHash"),
-        "files": _whole(root, {file for at in places for file in _walk(at)}, {}),
+        "files": files,
     }
 
 
@@ -170,9 +176,15 @@ def _skipped(path):
         path.name in SKIPPED
         or path.suffix == ".pyc"
         or os.path.isfile(path / "pyvenv.cfg")
-        or os.path.isfile(path / "ledger/events.jsonl")
-        or os.path.isfile(path / "ledger/plan.json")
+        or _is_run(path)
     )
+
+
+def _is_run(path):
+    """Whether this folder has a run and nothing else. Other files beside it would count."""
+    return any(
+        os.path.isfile(path / "ledger" / name) for name in ("events.jsonl", "plan.json")
+    ) and all(name in OF_A_RUN or name[:7] == "metric-" for name in os.listdir(path))
 
 
 def _walk(path):

@@ -143,12 +143,7 @@ class _Record:
         out, wrote = self.folder.parent, [self.folder, self.reward]
         wrote += [out / name for name in (*names, *self.views)]
         inside = [file for path in wrote if path.is_dir() for file in path.iterdir()]
-        try:
-            for path in (*inside, *filter(Path.exists, wrote), *self.ours):
-                user, group = self.owner.st_uid, self.owner.st_gid
-                os.chown(path, user, group, follow_symlinks=False)
-        except OSError as error:  # as on some network folders
-            warnings.warn(f"The results stay with root: {error}", stacklevel=4)
+        give_to(self.owner, (*inside, *filter(Path.exists, wrote), *self.ours))
 
     def show(self):
         """Write the report and the heatmaps that DreamLake's Evaluations and Sources read."""
@@ -165,6 +160,15 @@ class _Record:
             plan, [self.folder / "eval.json"], out, metrics=sorted(metrics)
         )
         self.views = [view["directory"] for view in made["views"]]
+
+
+def give_to(owner: os.stat_result, paths) -> None:
+    """As root: give these files and folders to the owner of another one."""
+    try:
+        for path in paths:
+            os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
+    except OSError as error:  # as on some network folders
+        warnings.warn(f"The results stay with root: {error}", stacklevel=5)
 
 
 def pass_rate(verdicts) -> float | None:
@@ -339,7 +343,8 @@ def upload(out, source: str) -> str:
     """Copy a finished run to ``NAMESPACE/SOURCE`` and return what ``dl`` says.
 
     The Source is made private if there is none. The run gets a folder of its own,
-    ``TASK/`` and the start of its ID, or the name of an evaluation that ran in shards.
+    ``TASK/`` and the start of its ID. For an evaluation in shards, that is its name and
+    the start of the digest of its plan.
     """
     out = Path(out)
     namespace, slash, name = source.partition("/")
@@ -354,10 +359,14 @@ def upload(out, source: str) -> str:
     made = _dl("source", "create", name, "--visibility", "private", *at)
     if made.returncode and "already exists" not in made.stderr + made.stdout:
         raise ValueError(f"dl could not make {source}: {made.stderr.strip()}")
-    run = report["evaluationId"]
-    if not (out / PLAN).is_file():
-        run = run[:8]  # a random one, and not a name that somebody chose
-    folder = f"{report['rows'][0]['caseId']}/{run}"
+    row, run = report["rows"][0], report["evaluationId"]
+    if plan := row["context"].get("plan"):  # two plans may have the same name
+        run += "-" + plan.removeprefix("sha256:")[:6]
+        if not (out / PLAN).is_file():
+            run += f"/{row['jobId']}/{report['jobs'][0]['attemptId']}"
+    else:
+        run = run[:8]
+    folder = f"{row['caseId']}/{run}"
     sent = _dl(
         "source", "upload", str(out), "--source", name, "--to", folder, "-r", *at
     )
@@ -385,7 +394,7 @@ def _journals(out):
     report = json.loads((out / "aggregate.json").read_text(encoding="utf-8"))
     return [
         out / LEDGER / job["jobId"] / job["attemptId"] / "events.jsonl"
-        for job in report["jobs"]
+        for job in sorted(report["jobs"], key=lambda job: int(job["jobId"][6:]))
         if job["attemptId"]
     ]
 

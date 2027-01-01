@@ -15,22 +15,23 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .agents import is_agent
-from .bundles import open_task, task_env, task_folder, task_name
+from .bundles import _read_bundle, open_task, task_env, task_folder, task_name
 from .config import check_seeds
-from .policy_process import PolicyProcess
+from .policy_process import PolicyProcess, _is_root
 from .runs import (
     LEDGER,
     PLAN,
     REWARD_FILE,
     STARTS,
+    give_to,
     make_suite,
     pass_rate,
     run_evaluation,
 )
-from .tested import describe_checkout, digest, installed
+from .tested import NOT_READ, describe_checkout, digest, installed
 
 FORMAT = "vuer-lab.plan/1"
-OPEN = {"not_run", "running", "unknown", "interrupted"}  # an episode that never ended
+_OPEN = {"not_run", "running", "unknown", "interrupted"}  # an episode that never ended
 
 
 def make_plan(
@@ -58,6 +59,8 @@ def make_plan(
     """
     seeds = check_seeds("seeds", seeds)
     title = task_name(bundle, task_folder(bundle, task)[0])
+    if env and _read_bundle(bundle)[2].get(env, {}).get("kind") != "env":
+        raise ValueError(f"The bundle has no env {env!r}")
     plan = {
         "format": FORMAT,
         "name": name,
@@ -65,7 +68,7 @@ def make_plan(
         "env": env or task_env(bundle, title),
         "bundle": describe_checkout(bundle),
         "policy": _describe_policy(policy),
-        "inputs": {key: digest(file) for key, file in (inputs or {}).items()},
+        "inputs": _describe_inputs(inputs or {}),
         "starts": starts,
         "max_steps": max_steps,
         "packages": dict(installed() if packages is None else packages),
@@ -75,10 +78,10 @@ def make_plan(
             for at in range(0, len(seeds), _count("size", size))
         ],
     }
-    return check_plan(plan)
+    return _check(plan)
 
 
-def check_plan(plan: Mapping) -> dict:
+def _check(plan: Mapping) -> dict:
     """The plan itself, or a ``ValueError`` that says what is wrong with it."""
     if not isinstance(plan, Mapping) or plan.get("format") != FORMAT:
         raise ValueError(f"This is not a plan that this version can read ({FORMAT})")
@@ -91,7 +94,11 @@ def check_plan(plan: Mapping) -> dict:
     if plan.get("starts") not in STARTS:
         raise ValueError(f"starts is one of {', '.join(STARTS)}")
     _count("attempts", plan.get("attempts"))
-    if not isinstance(shards, list) or not all(shards) or not shards:
+    if plan.get("max_steps") is not None:
+        _count("max_steps", plan["max_steps"])
+    if not (isinstance(shards, list) and shards) or not all(
+        isinstance(seeds, list) and seeds for seeds in shards
+    ):
         raise ValueError("A plan needs at least one start, and no empty shard")
     check_seeds("seeds", [seed for seeds in shards for seed in seeds])
     return dict(plan)
@@ -113,16 +120,16 @@ def score_shard(
     ``bundle``, ``policy`` and ``inputs`` are copies of what was planned. ``shard`` counts
     from 0 and ``attempt`` from 1. This returns what ``run_evaluation`` returns.
     """
-    plan = check_plan(plan)
+    plan = _check(plan)
     if not 0 <= shard < len(plan["shards"]):
         raise ValueError(f"{plan['name']} has no shard {shard}")
     if not 1 <= attempt <= plan["attempts"]:
         raise ValueError(f"{plan['name']} allows {plan['attempts']} attempts")
     inputs = dict(inputs or {})
     found = {
-        "packages": {key: installed().get(key) for key in plan["packages"]},
+        "packages": installed(plan["packages"]),
         "policy": _describe_policy(policy),
-        "inputs": {key: digest(file) for key, file in inputs.items()},
+        "inputs": _describe_inputs(inputs),
         "bundle": describe_checkout(bundle),
     }
     for what, now in found.items():
@@ -156,51 +163,73 @@ def merge_shards(
     shard where you know it, so that one counts even if it left nothing behind.
 
     The answer has ``results``, one for each start with a result in the order of the plan,
-    and ``missing``, the other seeds. ``rate`` is the share of fair starts that passed. It is
-    ``None`` while ``complete`` is false. ``vuer-lab verify`` judges ``out`` again.
+    ``missing``, the other seeds, and ``unfinished``, the numbers of the shards that did not
+    end well. ``rate`` is the share of fair starts that passed. It is ``None`` unless
+    ``complete`` is true. ``vuer-lab verify`` judges ``out`` again.
     """
-    from dreamlake_eval import manifest, write_aggregate
-
-    plan, out = check_plan(plan), Path(os.path.realpath(out))
+    try:
+        from dreamlake_eval import manifest, merge_reports, write_aggregate
+    except ImportError as error:
+        raise ValueError("Merging shards needs vuer-lab[eval]") from error
+    plan, out = _check(plan), Path(os.path.realpath(out))
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise FileExistsError(f"{out} is in use. Choose a new folder")
     found = {}
     for run in map(Path, runs):
-        report = json.loads((run / LEDGER / "eval.json").read_text(encoding="utf-8"))
-        place = _place(plan, run, report)
+        place, report = _read(plan, run)
         if place in found:
             raise ValueError(f"{run} and {found[place][0]} are the same attempt")
         found[place] = run, report
+    last = _last(plan, found, newest or {})
     context = _shared_context(plan, found)
-    last = {shard: max(n for s, n in found if s == shard) for shard, _ in found}
-    for shard, number in (newest or {}).items():
-        if number > last.get(shard, 0):
-            last[shard] = number
     suites = {
         _job(shard): make_suite(plan["task"], seeds, context)
         for shard, seeds in enumerate(plan["shards"])
     }
-    out.mkdir(parents=True, exist_ok=True)
-    out.chmod(0o700)
-    kept = {}
-    for (shard, number), (run, _) in sorted(found.items()):
-        kept[shard, number] = out / LEDGER / _job(shard) / f"attempt-{number}"
-        shutil.copytree(run / LEDGER, kept[shard, number])
-    (out / LEDGER).mkdir(exist_ok=True)
-    (out / PLAN).write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    declared = manifest(plan["name"], suites)
     counted = [place for place in last.items() if place in found]
+    merge_reports(declared, [found[place][1] for place in counted])  # or it refuses
+
+    folders = (out, *out.parents)
+    ours = [folder for folder in folders if not folder.exists()]
+    owner = next(folder for folder in folders if folder.exists()).stat()
+    (out / LEDGER).mkdir(parents=True)
+    for folder in (out, out / LEDGER):
+        folder.chmod(0o700)
+    (out / PLAN).write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    for (shard, number), (run, report) in found.items():
+        to = _kept(out, shard, number)
+        to.mkdir(parents=True)
+        shutil.copyfile(run / LEDGER / "events.jsonl", to / "events.jsonl")
+        (to / "eval.json").write_text(json.dumps(report), encoding="utf-8")
+    metrics = {
+        name
+        for place in counted
+        for trial in found[place][1]["trials"]
+        for name in trial["attempt"]["metrics"]
+    }
     made = write_aggregate(
-        manifest(plan["name"], suites),
-        [kept[place] / "eval.json" for place in counted],
+        declared,
+        [_kept(out, *place) / "eval.json" for place in counted],
         out,
-        metrics=sorted({m for place in counted for m in _metrics(found[place][1])}),
+        metrics=sorted(metrics),
     )
+    answer = _answer(plan, made, last)
+    if answer["rate"] is not None:
+        (out / REWARD_FILE).write_text(f"{answer['rate']}\n")
+    if _is_root():
+        give_to(owner, (*out.rglob("*"), out, *ours))
+    return answer
+
+
+def _answer(plan, made, last):
+    """What ``merge_shards`` returns, from the merged report."""
     rows = {(row["jobId"], row["trialId"]): row["attempt"] for row in made["rows"]}
     results, missing = [], []
     for shard, seeds in enumerate(plan["shards"]):
         for seed in seeds:
             ended = rows[_job(shard), f"seed-{seed}"]
-            if ended is None or ended["execution"] in OPEN:
+            if ended is None or ended["execution"] in _OPEN:
                 missing.append(seed)
                 continue
             results.append(
@@ -213,16 +242,16 @@ def merge_shards(
                     "attempt": last[shard],
                 }
             )
-    complete = made["complete"] and not missing
-    rate = pass_rate([r["verdict"] for r in results]) if complete else None
-    if rate is not None:
-        (out / REWARD_FILE).write_text(f"{rate}\n")
+    done = {job["jobId"] for job in made["jobs"] if job["complete"]}
+    unfinished = [n for n in range(len(plan["shards"])) if _job(n) not in done]
+    complete = not unfinished and not missing
     return {
         "name": plan["name"],
         "complete": complete,
-        "rate": rate,
+        "rate": pass_rate([r["verdict"] for r in results]) if complete else None,
         "results": results,
         "missing": missing,
+        "unfinished": unfinished,
     }
 
 
@@ -240,7 +269,23 @@ def _describe_policy(policy):
         raise ValueError(
             f"A plan needs a .py policy file, nop, oracle or oracle:NAME, not {policy}"
         )
-    return {"file": policy.name, "digest": digest(policy)}
+    return {"file": policy.name, "digest": _exact(policy)}
+
+
+def _describe_inputs(inputs):
+    for name, file in inputs.items():
+        if not isinstance(file, Path) or not file.is_file():
+            raise ValueError(
+                f"The input {name} must be the Path of a file, not {file!r}: a plan "
+                "knows only what is in files"
+            )
+    return {name: _exact(file) for name, file in inputs.items()}
+
+
+def _exact(file):
+    if (found := digest(file)) == NOT_READ:
+        raise ValueError(f"{file} cannot be read")
+    return found
 
 
 def _identity(plan):
@@ -253,19 +298,53 @@ def _job(shard):
     return f"shard-{shard:03}"
 
 
-def _metrics(report):
-    return {name for trial in report["trials"] for name in trial["attempt"]["metrics"]}
+def _kept(out, shard, attempt):
+    return out / LEDGER / _job(shard) / f"attempt-{attempt}"
 
 
-def _place(plan, run, report):
-    """The shard and the attempt of a ledger, if it belongs to the plan."""
+def _read(plan, run):
+    """The shard and the attempt in a folder of ``score_shard``, and its report."""
+    from dreamlake_eval import replay
+
+    journal, known = run / LEDGER / "events.jsonl", run / LEDGER / "eval.json"
+    try:
+        if journal.is_symlink():
+            raise ValueError("events.jsonl is a link")
+        report = replay(journal, allow_truncated_tail=True)
+        # Each event is stored before the report, so the report can only be behind.
+        if (
+            known.exists()
+            and json.loads(known.read_bytes())["sequence"] > report["sequence"]
+        ):
+            raise ValueError("the end of events.jsonl is missing. Copy it again")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"{run} cannot be read: {error}") from error
     jobs = {_job(shard): shard for shard in range(len(plan["shards"]))}
-    context, attempt = report["trials"][0]["context"], report["attemptNumber"]
     if report["evaluationId"] != plan["name"] or report["jobId"] not in jobs:
         raise ValueError(f"{run} is not a part of {plan['name']}")
-    if context.get("plan") != _identity(plan) or attempt > plan["attempts"]:
+    shard, attempt = jobs[report["jobId"]], report["attemptNumber"]
+    trials = report["trials"]
+    if (
+        any(trial["context"].get("plan") != _identity(plan) for trial in trials)
+        or [trial["parameters"]["seed"] for trial in trials] != plan["shards"][shard]
+        or attempt > plan["attempts"]
+    ):
         raise ValueError(f"{run} ran by another plan of the name {plan['name']}")
-    return jobs[report["jobId"]], attempt
+    return (shard, attempt), report
+
+
+def _last(plan, found, newest):
+    """The number of the newest attempt of each shard, as far as anybody knows."""
+    last = {}
+    for shard, attempt in found:
+        last[shard] = max(attempt, last.get(shard, 0))
+    for shard, attempt in newest.items():
+        if type(shard) is not int or not 0 <= shard < len(plan["shards"]):
+            raise ValueError(f"newest names {shard!r}, which is not a shard's number")
+        if _count("An attempt", attempt) > plan["attempts"]:
+            raise ValueError(f"{plan['name']} allows {plan['attempts']} attempts")
+        last[shard] = max(attempt, last.get(shard, 0))
+    return last
 
 
 def _shared_context(plan, found):

@@ -8,7 +8,7 @@ from test_ledger import LIFT, STORED, VERIFIER, Tasks
 
 from vuer_lab import runs, tested
 from vuer_lab.closed import _written
-from vuer_lab.plans import check_plan, make_plan, merge_shards, score_shard
+from vuer_lab.plans import _check, make_plan, merge_shards, score_shard
 from vuer_lab.runs import run_evaluation, verify_run
 from vuer_lab.tasks.folders import load_scoring
 
@@ -71,7 +71,7 @@ class Shards(Tasks):
         plan = self.plan()
         merged = self.merge(plan, [self.score(plan, 0), self.score(plan, 2)])
         self.assertEqual((merged["complete"], merged["rate"]), (False, None))
-        self.assertEqual(merged["missing"], [2, 9, 4])
+        self.assertEqual((merged["missing"], merged["unfinished"]), ([2, 9, 4], [1]))
         self.assertEqual([r["seed"] for r in merged["results"]], [7, 0, 3, 1])
         self.assertFalse((self.files / "all" / runs.REWARD_FILE).exists())
         nothing = self.merge(plan, [], "nothing")
@@ -98,6 +98,10 @@ class Shards(Tasks):
         # The third one was started somewhere, and nothing is known about it.
         merged = self.merge(plan, [first, second], "unknown", newest={0: 3})
         self.assertEqual((merged["results"], merged["complete"]), ([], False))
+        for newest in ({"0": 3}, {1: 1}, {0: 4}, {0: "3"}):
+            with self.subTest(newest), self.assertRaises(ValueError):
+                self.merge(plan, [first], "odd", newest=newest)
+        self.assertFalse((self.files / "odd").exists())
         with self.assertRaisesRegex(ValueError, "allows 3 attempts"):
             self.score(plan, 0, 4)
 
@@ -112,6 +116,11 @@ class Shards(Tasks):
         model.write_bytes(b"weights")
         with self.assertRaisesRegex(ValueError, "inputs here differs from the plan"):
             self.score(plan, 0, inputs={"model": model})
+        for value in ("fast", self.files / "no-such.bin"):
+            with self.assertRaisesRegex(ValueError, "must be the Path of a file"):
+                self.plan(inputs={"model": value})
+            with self.assertRaisesRegex(ValueError, "must be the Path of a file"):
+                self.score(plan, 0, inputs={"model": value})
         with (
             patch.object(tested, "version", lambda name: "9"),
             self.assertRaisesRegex(ValueError, "packages here differs from the plan"),
@@ -134,13 +143,29 @@ class Shards(Tasks):
                 self.merge(other, [mine])
         with self.assertRaisesRegex(ValueError, "are the same attempt"):
             self.merge(plan, [mine, shutil.copytree(mine, self.files / "copy")])
-        report = self.score(plan, 1) / "ledger/eval.json"
-        text = report.read_text().replace('"max_steps":5', '"max_steps":6')
-        report.write_text(text)
-        with self.assertRaisesRegex(ValueError, "max_steps is 5 and 6"):
-            self.merge(plan, [mine, report.parent.parent])
+        odd = self.score(plan, 1)
+        journal = odd / "ledger/events.jsonl"
+        written = journal.read_text()
+        journal.write_text(written.replace('"max_steps":5', '"max_steps":6'))
+        with self.assertRaisesRegex(ValueError, "raise-1-1-1 cannot be read"):
+            self.merge(plan, [mine, odd])
+        # A copy that broke off, at the end of a line, within one, or before the file.
+        lines = written.splitlines(keepends=True)
+        for text in ("".join(lines[:-1]), written[: len(written) // 2], ""):
+            journal.write_text(text)
+            with self.assertRaisesRegex(ValueError, "raise-1-1-1 cannot be read"):
+                self.merge(plan, [mine, odd])
+        journal.unlink()
+        with self.assertRaisesRegex(ValueError, "raise-1-1-1 cannot be read"):
+            self.merge(plan, [mine, odd])
         self.assertFalse((self.files / "all").exists())
         self.merge(plan, [mine])
+        loose = self.plan(name="loose", packages={})
+        folders = [self.score(loose, 0)]
+        with patch.object(tested, "version", lambda name: "9"):
+            folders.append(self.score(loose, 1))
+        with self.assertRaisesRegex(ValueError, r"packages\.vuer-env is .* and 9"):
+            self.merge(loose, folders, "loose")
         with self.assertRaisesRegex(FileExistsError, "Choose a new folder"):
             self.merge(plan, [mine])
 
@@ -168,6 +193,10 @@ class Shards(Tasks):
         names = {file.name for file in _written(out)}
         self.assertLessEqual({"plan.json", "events.jsonl", "aggregate.json"}, names)
         self.assertTrue(tested._skipped(out))
+        self.assertEqual(tested.describe_checkout(self.root), plan["bundle"])
+        (out / "verifier.py").write_text("")  # then the folder is more than a run
+        self.assertFalse(tested._skipped(out))
+        (out / "verifier.py").unlink()
         sent = []
 
         def dl(*words):
@@ -180,22 +209,29 @@ class Shards(Tasks):
         ):
             ran.return_value.returncode, ran.return_value.stdout = 0, "sent"
             runs.upload(out, "team/scores")
-        self.assertEqual(sent[1][sent[1].index("--to") + 1], "cube-raise/raise-1")
+            runs.upload(self.files / "raise-1-0-1", "team/scores")
+        places = [words[words.index("--to") + 1] for words in sent if "--to" in words]
+        self.assertRegex(places[0], r"^cube-raise/raise-1-[0-9a-f]{6}$")
+        self.assertEqual(places[1], f"{places[0]}/shard-000/attempt-1")
 
     def test_a_plan_that_makes_no_sense(self):
         for options, text in (
             ({"size": 0}, "size must be"),
             ({"attempts": True}, "attempts must be"),
             ({"starts": "mine"}, "starts is one of"),
+            ({"max_steps": "5"}, "max_steps must be"),
+            ({"env": "bnech"}, "has no env 'bnech'"),
             ({"name": " "}, "needs a name"),
             ({"name": "../other"}, "needs a name"),
         ):
             with self.subTest(text), self.assertRaisesRegex(ValueError, text):
                 self.plan(**options)
         with self.assertRaisesRegex(ValueError, "must not repeat"):
-            check_plan({**self.plan(), "shards": [[1, 2], [2]]})
+            _check({**self.plan(), "shards": [[1, 2], [2]]})
         with self.assertRaisesRegex(ValueError, "not a plan that this version"):
-            check_plan({**self.plan(), "format": "vuer-lab.plan/2"})
+            _check({**self.plan(), "format": "vuer-lab.plan/2"})
+        with self.assertRaisesRegex(ValueError, "no empty shard"):
+            _check({**self.plan(), "shards": [1, 2]})
         with self.assertRaisesRegex(ValueError, "no shard 3"):
             self.score(self.plan(), 3)
         with self.assertRaisesRegex(ValueError, "A plan needs a .py policy file"):
