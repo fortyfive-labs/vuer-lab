@@ -5,23 +5,29 @@ start. ``starts/`` has every start with its curves and, for MuJoCo, its playback
 """
 
 import csv
+import io
 import json
 import math
 import shutil
-import warnings
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 
 from .agents import is_agent
-from .playback import ABOUT, FOLDER, MODEL
+from .mujoco_scene import called
+from .playback import FOLDER, MODEL, tell
 from .runs import episodes
-from .tested import digest
 
 WIDE = 10  # starts in one row of the grid
 LISTED = 50  # failed starts that the page names
 STATUS = {"passed": "passed", "failed": "failed", "not_evaluated": "skipped"}
+# What a playback may lack, as ``mujoco_scene.not_shown`` and ``Track`` call it.
+HIDDEN = {
+    "soft": "cloth and other soft bodies",
+    "tendons": "tendons",
+    "changes": "colours, sizes and fixed things that change during an episode",
+}
 # Every evaluation of a Source, one below the other. It belongs in the root of the Source.
 OVERVIEW = """version: 1
 name: Evaluations
@@ -58,13 +64,13 @@ def write_pages(plan, out, answer, runs, policy=None) -> None:
     seeds = [seed for shard in plan["shards"] for seed in shard]
     number = {seed: n for n, seed in enumerate(seeds, 1)}
     results = {result["seed"]: result for result in answer["results"]}
-    folders, about = _starts(out, number, results, runs)
+    folders, played = _starts(out, number, results, runs)
     title = _title(answer, len(seeds))
     _grid(out, title, number, results, folders)
     if policy is not None and not is_agent(policy):
         (out / "policy").mkdir()
         shutil.copyfile(policy, out / "policy" / Path(policy).name)
-    text = _readme(out, plan, title, answer, number, folders, about)
+    text = _readme(out, plan, title, answer, number, folders, played)
     (out / "README.md").write_text(text, encoding="utf-8")
 
 
@@ -82,10 +88,10 @@ def _title(answer, planned):
 
 
 def _starts(out, number, results, runs):
-    """One folder for each start that has numbers. Returns their names, and a scene."""
-    played = _playbacks(out / "starts", runs)
+    """One folder for each start that has numbers. Returns their names, and the playbacks."""
+    files = {at.stem: at for run in runs for at in (run / FOLDER).glob("seed-*.npy")}
     digits = max(3, len(str(len(number))))
-    folders, curves, about = {}, set(), None
+    folders, played, curves = {}, [], set()
     for trial, ledger in episodes(out):
         seed = trial["parameters"]["seed"]
         if ledger is None or seed not in results:
@@ -99,16 +105,19 @@ def _starts(out, number, results, runs):
         told |= {key: result[key] for key in ("verdict", "reason")}
         told |= {"frames": ledger.steps, "duration": round(float(times[-1, 0]), 6)}
         columns, track = [], np.empty((ledger.steps, 0))
-        if (kept := played.get(f"seed-{seed}")) and len(kept[1]) == ledger.steps:
-            about, track, model = kept
-            channels = about["channels"]
-            told |= {"sim": "mujoco", "model": model, "channels": channels}
-            told |= {"camera": about["camera"]} if about["camera"] else {}
-            columns = [
-                c for made in channels for c in made.get("cols", [made.get("col")])
-            ]
+        if file := files.get(f"seed-{seed}"):
+            try:
+                about, columns, track = _playback(out / "starts", file, ledger.steps)
+                told |= about.pop("view")
+                played.append(about)
+            except Exception as error:
+                tell(f"No playback of start {n}, from {file.parent}: {error!r}")
         # A metric may have any name, and the view takes the time from the column t.
-        names = {name: f"{name}_" if name == "t" else name for name in ledger.columns}
+        names = {}
+        for name in ledger.columns:
+            names[name] = name
+            while names[name] in ("t", *columns, *list(names.values())[:-1]):
+                names[name] += "_"
         curves |= set(names.values())
         parts = [times, track, *(ledger[name][:, None] for name in names)]
         with (at / "steps.csv").open("w", encoding="utf-8", newline="") as file:
@@ -117,51 +126,42 @@ def _starts(out, number, results, runs):
             np.savetxt(file, np.hstack(parts), fmt="%.7g", delimiter=",")
         _write(at / "episode.json", told)
     if folders:
-        _write(out / "starts/.dreamrc", _start_view(sorted(curves), about))
-    return folders, about
+        _write(out / "starts/.dreamrc", _start_view(sorted(curves), played))
+    return folders, played
 
 
-def _playbacks(out, runs):
-    """Copy the scenes of the shards, each one once, and find the playback of each start."""
-    found, made = {}, {}
-    for folder in (run / FOLDER for run in runs):
-        try:
-            found |= _playback(out, folder, made)
-        except (OSError, ValueError, KeyError) as error:  # the score is not touched
-            warnings.warn(f"No playback from {folder}: {error!r}", stacklevel=4)
-    return found
+def _playback(out, file, steps):
+    """What was written down about a start: for its page, its columns, and the rows."""
+    about = json.loads(_bytes(file.with_suffix(".json")))
+    channels, files = about["channels"], about["files"]
+    columns = [c for made in channels for c in made.get("cols") or [made["col"]]]
+    rows = np.load(io.BytesIO(_bytes(file)))
+    if rows.dtype != np.float32 or rows.shape != (steps, len(columns)):
+        raise ValueError("it does not fit to the numbers of the start")
+    for name in files:
+        if (out / MODEL / name).exists():
+            continue
+        data = _bytes(file.parent / MODEL / name)
+        if name != called(name.partition("-")[0], data, name.rpartition(".")[2]):
+            raise ValueError(f"{name} is not complete")
+        (out / MODEL).mkdir(parents=True, exist_ok=True)
+        (out / MODEL / name).write_bytes(data)
+    view = {"sim": "mujoco", "channels": channels}
+    view["model"] = {"path": f"{MODEL}/{files[0]}", "files": files}
+    view |= {"camera": about["camera"]} if about["camera"] else {}
+    told = {"view": view, "away": int(about["away"]), "hidden": list(about["hidden"])}
+    return told, columns, rows
 
 
-def _playback(out, folder, made):
-    if not (folder / ABOUT).is_file():
-        return {}
-    if any(file.is_symlink() for file in (folder, *folder.rglob("*"))):
-        raise ValueError("there is a link in it")
-    about = json.loads((folder / ABOUT).read_text(encoding="utf-8"))
-    files = sorted(f for f in (folder / MODEL).iterdir() if f.suffix != ".xml")
-    same = tuple((file.name, digest(file)) for file in files)
-    if same not in made:
-        at = out / (f"{MODEL}-{len(made) + 1}" if made else MODEL)
-        at.mkdir(parents=True)
-        for file in files:
-            shutil.copyfile(file, at / file.name)
-        made[same] = at, {}
-    (at, scenes), found = made[same], {}
-    for start, scene in about["starts"].items():
-        text = (folder / MODEL / scene).read_text(encoding="utf-8")
-        if text not in scenes:
-            scenes[text] = f"scene-{len(scenes) + 1}.xml"
-            (at / scenes[text]).write_text(text, encoding="utf-8")
-        names = [scenes[text], *(file.name for file in files)]
-        model = {"path": f"{at.name}/{scenes[text]}", "files": names}
-        track = np.load(folder / f"{start}.npy", mmap_mode="r")
-        found[start] = about, track, model
-    return found
+def _bytes(file):
+    if file.is_symlink():
+        raise ValueError(f"{file.name} is a link")
+    return file.read_bytes()
 
 
-def _start_view(curves, about):
+def _start_view(curves, played):
     views = [{"view": "metaPanel"}]
-    if about:
+    if played:
         views.append(
             {"view": "mujoco", "qpos": ["steps"], "meta": ["episode"], "height": 420}
         )
@@ -218,7 +218,7 @@ def _grid(out, title, number, results, folders):
     )
 
 
-def _readme(out, plan, title, answer, number, folders, about):
+def _readme(out, plan, title, answer, number, folders, played):
     passed, failed, unfair = (
         [r for r in answer["results"] if r["verdict"] == verdict]
         for verdict in ("passed", "failed", "not_evaluated")
@@ -227,7 +227,10 @@ def _readme(out, plan, title, answer, number, folders, about):
     text = [f"# {title}", ""]
     if answer["rate"] is not None:
         low, high = interval(len(passed), fair)
-        text += [f"**{answer['rate']:.0%}** (95% interval {low:.0%} to {high:.0%})", ""]
+        text += [
+            f"**{_percent(answer['rate'])}** (95% interval {low:.0%} to {high:.0%})",
+            "",
+        ]
     policy = plan["policy"]
     name = policy.get("file") or policy["agent"]
     digest = f", `{policy['digest'][7:19]}`" if "digest" in policy else ""
@@ -242,7 +245,8 @@ def _readme(out, plan, title, answer, number, folders, about):
     if answer["missing"]:
         rows.append(("Without a result", str(len(answer["missing"]))))
     text += [*_table(("", ""), rows), ""]
-    text += ["Click a square to see the numbers of that start.", ""]
+    if folders:
+        text += ["Click a square to see the numbers of that start.", ""]
     if failed:
         # What follows the colon may be different for every start.
         kinds = Counter((r["reason"] or "none").partition(": ")[0] for r in failed)
@@ -266,7 +270,7 @@ def _readme(out, plan, title, answer, number, folders, about):
             text += ["", f"There are {len(failed) - LISTED} more in the grid."]
         text.append("")
     files = {
-        "starts": "Every start with its curves" + _shown(about),
+        "starts": _shown(folders, played),
         "policy": "The policy that was scored",
         "ledger": "Every number of every step. A new rule can judge them again",
     }
@@ -275,13 +279,28 @@ def _readme(out, plan, title, answer, number, folders, about):
     return "\n".join(text)
 
 
-def _shown(about):
-    if about is None:
-        return ""
-    away = len(about["left_out"])
-    hidden = [f"{away} things that are far from the robot"] if away else []
-    hidden += ["cloth and other soft bodies"] if about["soft"] else []
-    return ", to play back" + (f", without {' and '.join(hidden)}" if hidden else "")
+def _shown(folders, played):
+    """What is in ``starts/``, and what is not in the playback."""
+    text = "Every start with its curves"
+    if not played:
+        return text
+    text += ", to play back"
+    if without := len(folders) - len(played):
+        text += f" ({without} of them without a playback)"
+    hidden = {key for about in played for key in about["hidden"]}
+    lacks = (
+        [f"{n} things without room"] if (n := max(p["away"] for p in played)) else []
+    )
+    lacks += [what for key, what in HIDDEN.items() if key in hidden]
+    return text + (f". Not shown: {', '.join(lacks)}" if lacks else "")
+
+
+def _percent(rate):
+    """As a whole number, but 100% and 0% only if there is no exception."""
+    text = f"{rate:.0%}"
+    if 0 < rate < 1 and text in ("0%", "100%"):
+        return "under 1%" if rate < 0.5 else "over 99%"
+    return text
 
 
 def _table(head, rows):
@@ -295,8 +314,8 @@ def _number(value):
 
 def _code(text):
     """As it is, in one cell of a table. A policy may have written it."""
-    text = str(text).replace("`", "'").replace("|", "\\|")
-    return f"`{text[:200]}`"
+    text = " ".join(str(text).split())[:200]
+    return f"`{text.replace('`', chr(39)).replace('|', '¦')}`"
 
 
 def _write(path, data):

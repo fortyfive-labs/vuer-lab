@@ -18,6 +18,7 @@ from .agents import is_agent
 from .bundles import _read_bundle, open_task, task_env, task_folder, task_name
 from .config import check_seeds
 from .pages import write_pages
+from .playback import tell
 from .policy_process import PolicyProcess, _is_root
 from .runs import (
     LEDGER,
@@ -222,9 +223,12 @@ def merge_shards(
         metrics=[],
     )
     answer = _answer(plan, made, last)
-    write_pages(plan, out, answer, [found[p][0] for p in sorted(counted)], policy)
     if answer["rate"] is not None:
         (out / REWARD_FILE).write_text(f"{answer['rate']}\n")
+    try:
+        write_pages(plan, out, answer, [found[p][0] for p in sorted(counted)], policy)
+    except Exception as error:  # the score is there, and ``verify`` can read it
+        tell(f"The pages in {out} are not complete: {error!r}")
     if _is_root():
         give_to(owner, (*out.rglob("*"), out, *ours), stacklevel=3)
     return answer

@@ -1,19 +1,22 @@
 """The pages of a merged evaluation: the score, one square for each start, and every start."""
 
 import csv
+import io
 import json
-import os
+import shutil
 import tempfile
 import unittest
+import warnings
 from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from test_ledger import LIFT, ROOT, STORED
 from test_plans import SEEDS, Shards
 
-from vuer_lab import pages, playback
+from vuer_lab import mujoco_scene, pages, playback
 from vuer_lab.pages import OVERVIEW, interval
 
 SCENE = """<mujoco><compiler angle="degree"/>
@@ -29,6 +32,7 @@ SCENE = """<mujoco><compiler angle="degree"/>
 </asset>
 <worldbody>
   <light pos="0 0 3" dir="0 0 -1"/>
+  <light mode="targetbody" target="dice" pos="2 1 3" castshadow="false"/>
   <camera name="first" pos="0 -3 1" xyaxes="1 0 0 0 0 1"/>
   <camera name="main" pos="3 0 1" xyaxes="0 1 0 0 0 1"/>
   <geom name="floor" type="plane" size="2 2 .1" material="tiles"/>
@@ -51,6 +55,10 @@ SCENE = """<mujoco><compiler angle="degree"/>
     <body pos="0 0 .2"><joint type="ball"/><geom type="sphere" size=".05"/></body>
   </body>
   <body name="hand" mocap="true" pos="0 .5 .5"><geom type="box" size=".1 .1 .02"/></body>
+  <body name="cart" pos="1 1 1"><joint name="joint1" type="slide"/>
+    <geom type="box" size=".1 .1 .1" material="tiles" rgba="1 0 0 .5"/></body>
+  <body name="frame"><joint name="unseen"/><inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/></body>
+  <site name="goal" type="cylinder" size=".1 .01" pos=".5 .5 0" rgba="0 1 0 .5"/>
 </worldbody></mujoco>"""
 
 
@@ -111,6 +119,38 @@ class Pages(Shards):
         kinds = [view["view"] for view in views]
         self.assertEqual(kinds, ["metaPanel", "timeline", *["lineChart"] * 3])
 
+    def test_a_bad_playback_or_page_does_not_cost_the_score(self):
+        plan = self.plan()
+        folders = [self.score(plan, n) for n in range(3)]
+        seeds = [seed for shard in plan["shards"] for seed in shard][:5]
+        about = {"files": [], "channels": [], "camera": None, "away": 0, "hidden": []}
+        kept = ["", "[]", '{"files": []}', json.dumps(about), json.dumps(about)]
+        for seed, text in zip(seeds, kept, strict=True):
+            run = next(
+                f
+                for f, part in zip(folders, plan["shards"], strict=True)
+                if seed in part
+            )
+            at = run / playback.FOLDER
+            at.mkdir(exist_ok=True)
+            (at / f"seed-{seed}.json").write_text(text)
+            (at / f"seed-{seed}.npy").write_bytes(b"")
+        with self.assertWarnsRegex(UserWarning, "No playback of start 1"):
+            answer = self.merge(plan, folders)
+        self.assertEqual(answer["rate"], 1.0)
+        self.assertEqual(len(list((self.files / "all/starts").glob("*/start-*"))), 7)
+        shutil.rmtree(self.files / "all")
+        with (
+            patch("vuer_lab.pages._grid", side_effect=OSError("the disk is full")),
+            self.assertWarnsRegex(UserWarning, "the disk is full"),
+        ):
+            self.assertEqual(self.merge(plan, folders), answer)
+        self.assertEqual((self.files / "all/reward.txt").read_text(), "1.0\n")
+        if ROOT:
+            self.assertEqual(
+                (self.files / "all/reward.txt").stat().st_uid, self.files.stat().st_uid
+            )
+
     def test_an_unfinished_evaluation_says_so(self):
         plan = self.plan()
         out = self.merged([self.score(plan, 0), self.score(plan, 2)])
@@ -124,7 +164,7 @@ class Pages(Shards):
         self.assertEqual(states.count("not_run"), 3)
 
     def test_a_policy_cannot_write_on_the_page(self):
-        bad = "raise RuntimeError('` | [x](y) | `\\n# 100% passed')"
+        bad = "raise RuntimeError('` | [x](y) | `\\n# 100% passed \\\\| ![](z)')"
         self.policy.write_text(
             f"class Policy:\n    def __call__(self, now):\n        {bad}\n"
         )
@@ -137,7 +177,7 @@ class Pages(Shards):
         self.assertIn("| `policy_error` | 6 |", text)
         row = next(line for line in text.splitlines() if line.startswith("| [1]("))
         self.assertEqual(row.count("`"), 2)
-        self.assertEqual(row.replace("\\|", "").count("|"), 4)
+        self.assertEqual(row.count("|"), 4)
 
     def test_another_policy_is_not_kept_as_the_one_that_was_scored(self):
         plan = self.plan()
@@ -162,6 +202,10 @@ class Numbers(unittest.TestCase):
         self.assertEqual(interval(5, 5)[1], 1.0)
         self.assertEqual(interval(0, 5)[0], 0.0)
 
+    def test_a_rate_is_100_percent_only_without_an_exception(self):
+        shown = [pages._percent(rate) for rate in (1.0, 0.999, 0.66, 0.001, 0.0)]
+        self.assertEqual(shown, ["100%", "over 99%", "66%", "under 1%", "0%"])
+
 
 @unittest.skipUnless(find_spec("mujoco"), "install mujoco")
 class Playback(unittest.TestCase):
@@ -185,24 +229,42 @@ class Playback(unittest.TestCase):
             track(self.now, 0)
             track(self.now, 1)
             track.save(name)
-        return json.loads((self.out / playback.ABOUT).read_text())
+        return [json.loads((self.out / f"{name}.json").read_text()) for name in names]
+
+    def open(self, about):
+        """The scene that a browser gets."""
+        file = self.out / "model" / about["files"][0]
+        return self.mj.MjModel.from_xml_path(str(file))
+
+    def copy(self, model, **options):
+        """The scene in its copy, and how many geoms and bytes it lacks and has."""
+        export = mujoco_scene.Exporter(**options)
+        files = export(model)
+        self.out.mkdir(parents=True, exist_ok=True)
+        for name, content in files.items():
+            (self.out / name).write_bytes(content)
+        shown = self.mj.MjModel.from_xml_path(str(self.out / next(iter(files))))
+        away = [model.geom(g).name for g in sorted(export.away)]
+        return shown, away, sum(map(len, files.values()))
 
     def test_the_scene_in_the_browser_moves_like_the_one_that_was_scored(self):
         data = self.now.data
         track = playback.Track(self.out)
         track(self.now, 0)
-        data.qpos[:] = [0.9, 0.1, 0.4, 0.3, 0.7, 0.5, 0.5, -0.5, 0.5, 0.6, 0, 0.8, 0]
+        data.qpos[:13] = [0.9, 0.1, 0.4, 0.3, 0.7, 0.5, 0.5, -0.5, 0.5, 0.6, 0, 0.8, 0]
+        data.qpos[13] = 0.2
         data.mocap_pos[:], data.mocap_quat[:] = [1, 1, 1], [0.6, 0.8, 0, 0]
         self.mj.mj_forward(self.model, data)
         track(self.now, 1)
         track.save("seed-3")
         rows = np.load(self.out / "seed-3.npy")
-        about = json.loads((self.out / playback.ABOUT).read_text())
-        self.assertEqual(rows.shape, (2, 23))
+        about = json.loads((self.out / "seed-3.json").read_text())
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(rows.shape, (2, 24))  # without the joint of nothing
         self.assertEqual(abs(about["camera"]["azimuth"]), 180.0)  # the one named main
+        self.assertEqual((about["away"], about["hidden"]), (0, []))
 
-        file = self.out / "model" / about["starts"]["seed-3"]
-        shown = self.mj.MjModel.from_xml_path(str(file))
+        shown = self.open(about)
         now, at = self.mj.MjData(shown), 0
         for channel in about["channels"]:
             wide = len(channel.get("cols", "1"))
@@ -215,28 +277,20 @@ class Playback(unittest.TestCase):
         self.mj.mj_forward(shown, now)
         for b in range(self.model.nbody):
             name, old = self.model.body(b).name or f"body{b}", data.body(b)
-            np.testing.assert_allclose(now.body(name).xpos, old.xpos, atol=1e-5)
-            np.testing.assert_allclose(now.body(name).xmat, old.xmat, atol=1e-5)
-        self.assertEqual(shown.ngeom, self.model.ngeom - 2)  # without hidden and clear
-        self.assertEqual(about["left_out"], [])
+            if name != "frame":
+                np.testing.assert_allclose(now.body(name).xpos, old.xpos, atol=1e-5)
+                np.testing.assert_allclose(now.body(name).xmat, old.xmat, atol=1e-5)
+        rest = mujoco_scene.at_rest(self.model)
+        np.testing.assert_allclose(now.light_xdir, rest.light_xdir, atol=1e-5)
+        self.assertEqual(shown.light_castshadow.tolist(), [1, 0])
+        # Without the hidden one, and with the site. The clear one could be shown later.
+        self.assertEqual(shown.ngeom, self.model.ngeom - 1 + 1)
+        red = shown.geom_rgba[(shown.geom_rgba[:, :3] == [1, 0, 0]).all(1)]
+        np.testing.assert_allclose(
+            red, [[1, 0, 0, 0.5]]
+        )  # not the colour of its material
 
-    def export(self, model, **options):
-        """What ``nearest`` left out, and the scene that a browser gets, at rest."""
-        data = self.mj.MjData(model)
-        self.mj.mj_forward(model, data)
-        kept, left, files = playback.nearest(model, data, **options)
-        self.out.mkdir(parents=True, exist_ok=True)
-        for name, content in files.items():
-            (self.out / name).write_bytes(content)
-        (self.out / "scene.xml").write_text(playback.scene_xml(model, kept))
-        shown = self.mj.MjModel.from_xml_path(str(self.out / "scene.xml"))
-        return (
-            [name.partition(",")[0] for name in left],
-            shown,
-            sum(map(len, files.values())),
-        )
-
-    def test_a_mesh_keeps_its_look(self):
+    def test_a_mesh_and_a_terrain_keep_their_look(self):
         """Each corner has the same point, normal and place in the picture as before."""
 
         def corners(model):
@@ -246,81 +300,164 @@ class Playback(unittest.TestCase):
             turn = data.geom_xmat[at].reshape(3, 3).T
             points = model.mesh_vert[model.mesh_face] @ turn + data.geom_xpos[at]
             normals = model.mesh_normal[model.mesh_facenormal] @ turn
-            return points, normals, model.mesh_texcoord[model.mesh_facetexcoord]
+            hill = next(g for g in range(model.ngeom) if model.geom_type[g] == 1)
+            heights = (
+                model.hfield_data * model.hfield_size[0, 2] + data.geom_xpos[hill, 2]
+            )
+            return (
+                points,
+                normals,
+                model.mesh_texcoord[model.mesh_facetexcoord],
+                heights,
+            )
 
-        _, shown, _ = self.export(self.model)
-        for new, old in zip(corners(shown), corners(self.model), strict=True):
+        self.model.hfield_data[:] = [0.2, 0.3, 0.6, 0.4]  # not from 0 to 1
+        for new, old in zip(
+            corners(self.copy(self.model)[0]), corners(self.model), strict=True
+        ):
             np.testing.assert_allclose(new, old, atol=1e-5)
+
+    def test_pictures_keep_their_pixels(self):
+        rng, assets, made, worn = np.random.default_rng(1), {}, "", ""
+        for n, (kind, high, channels, more) in enumerate((
+            ("2d", 8, 3, ""), ("2d", 4, 1, ""), ("2d", 8, 4, ""), ("cube", 8, 3, ""),
+            ("cube", 48, 3, 'gridsize="6 1" gridlayout="RLUDFB"'),
+        )):  # fmt: skip
+            pixels = rng.integers(0, 255, (high, 8, channels), np.uint8)
+            assets[f"t{n}.png"] = mujoco_scene._png(pixels)
+            made += f'''<texture name="t{n}" type="{kind}" file="t{n}.png" {more}
+                nchannel="{channels}"/><material name="m{n}" texture="t{n}"/>'''
+            worn += f'<geom size=".1" material="m{n}"/>'
+        text = f"<mujoco><asset>{made}</asset><worldbody>{worn}</worldbody></mujoco>"
+        model = self.mj.MjModel.from_xml_string(text, assets)
+        shown = self.copy(model)[0]
+        for name in ("tex_nchannel", "tex_height", "tex_type", "tex_data"):
+            np.testing.assert_array_equal(getattr(shown, name), getattr(model, name))
 
     def test_a_heavy_robot_gets_coarser_and_loses_no_part(self):
         spec = self.mj.MjSpec()
         for n in range(3):
             mesh = spec.add_mesh(name=f"ball{n}")
             mesh.make_sphere(subdivision=4)
-            mesh.scale = [0.03] * 3
+            mesh.scale = [0.03 + n / 1000] * 3
             arm = spec.worldbody.add_body(pos=[n, 0, 0])
             arm.add_joint()
             arm.add_geom(type=self.mj.mjtGeom.mjGEOM_MESH, meshname=f"ball{n}")
-        _, _, full = self.export(spec.compile())
+        full = self.copy(spec.compile())[2]
         for share in (0.5, 0.01):  # not even the coarsest fits into the last
-            left, shown, size = self.export(spec.compile(), budget=int(full * share))
-            self.assertEqual((left, shown.ngeom), ([], 3))
+            shown, away, size = self.copy(spec.compile(), budget=int(full * share))
+            self.assertEqual((away, shown.ngeom), ([], 3))
             self.assertLess(size, full * 0.6)
             far = np.linalg.norm(shown.mesh_vert, axis=1)
-            np.testing.assert_allclose(far, 0.03, atol=0.004)
+            np.testing.assert_allclose(far, 0.031, atol=0.005)
 
     def test_far_things_are_left_out_when_everything_is_too_much(self):
-        self.assertEqual(self.export(self.model)[0], [])
-        self.assertEqual(self.export(self.model, budget=1600)[0], ["wall", "lamp"])
-        self.assertEqual(self.export(self.model, budget=1800)[0], ["lamp"])
+        self.assertEqual(self.copy(self.model)[1], [])
+        self.assertEqual(self.copy(self.model, budget=1900)[1], ["wall", "lamp"])
+        self.assertEqual(self.copy(self.model, budget=2200)[1], ["lamp"])
 
-    def test_a_start_with_other_sizes_has_a_scene_of_its_own(self):
+    def test_a_start_may_change_the_scene(self):
         track = playback.Track(self.out)
-        about = self.play(track, "seed-1", "seed-2")
-        self.assertEqual(about["starts"]["seed-1"], about["starts"]["seed-2"])
+        one, two = self.play(track, "seed-1", "seed-2")
+        self.assertEqual(one, two)
         self.model.geom("lamp").size[0] = 0.2
-        about = self.play(track, "seed-3")
-        self.assertNotEqual(about["starts"]["seed-1"], about["starts"]["seed-3"])
+        self.model.geom("wall").matid = self.model.mat("wood").id  # it had no picture
+        self.model.geom("clear").rgba = [1, 1, 1, 1]
+        (three,) = self.play(track, "seed-3")
+        shown = self.open(three)
+        self.assertIn(0.2, shown.geom_size[:, 0].round(6))
         self.now = self.scene(self.mj.MjModel.from_xml_string(SCENE))
-        about = self.play(track, "seed-4")  # the same scene, built again
-        self.assertEqual(about["starts"]["seed-1"], about["starts"]["seed-4"])
+        (four,) = self.play(track, "seed-4")  # the same scene, built again
+        self.assertEqual(one, four)
         other = SCENE.replace('vertex="0 0 0 .2', 'vertex="0 0 0 .4')
         self.now = self.scene(self.mj.MjModel.from_xml_string(other))
-        self.assertNotIn("seed-5", self.play(track, "seed-5")["starts"])
+        (five,) = self.play(track, "seed-5")
+        wide = [
+            np.ptp(self.open(about).mesh_vert, axis=0).max() for about in (one, five)
+        ]
+        self.assertGreater(wide[1], 1.4 * wide[0])
 
-    def test_the_shards_share_their_scenes(self):
-        runs = [self.out.parent / name for name in ("a", "b", "c", "d")]
+    def test_the_page_says_what_the_playback_lacks(self):
+        ropes = SCENE.replace(
+            "</worldbody>",
+            """<site name="end" pos="0 0 1"/></worldbody>
+            <tendon><spatial><site site="goal"/><site site="end"/></spatial></tendon>""",
+        )
+        self.now = self.scene(self.mj.MjModel.from_xml_string(ropes))
+        track = playback.Track(self.out)
+        track(self.now, 0)
+        self.now.model.geom("lamp").rgba = [1, 0, 0, 1]
+        track(self.now, 1)
+        track.save("seed-1")
+        about = json.loads((self.out / "seed-1.json").read_text())
+        self.assertEqual(about["hidden"], ["tendons", "changes"])
+        self.assertEqual(
+            pages._shown({1: "", 2: ""}, [about | {"away": 4}]),
+            "Every start with its curves, to play back (1 of them without a playback). Not "
+            "shown: 4 things without room, tendons, colours, sizes and fixed things that "
+            "change during an episode",
+        )
+
+    def test_the_shards_share_their_files(self):
+        runs, out = [self.out.parent / name for name in "abcd"], self.out.parent / "all"
+        found = []
         for n, run in enumerate(runs):
             self.out = run / playback.FOLDER
             if n == 1:
                 self.model.geom("lamp").size[0] = 0.2
-            if n == 2:
-                other = SCENE.replace('vertex="0 0 0 .2', 'vertex="0 0 0 .4')
-                self.now = self.scene(self.mj.MjModel.from_xml_string(other))
             self.play(playback.Track(self.out), f"seed-{n}")
-        (self.out / "model/more.png").symlink_to("/etc/hostname")
-        with self.assertWarnsRegex(UserWarning, "there is a link in it"):
-            found = pages._playbacks(self.out.parents[1] / "all", runs)
-        self.assertEqual(
-            [found[f"seed-{n}"][2]["path"] for n in range(3)],
-            ["model/scene-1.xml", "model/scene-2.xml", "model-2/scene-1.xml"],
-        )
-        self.assertNotIn("seed-3", found)
-        for _, _, model in found.values():
-            at = self.out.parents[1] / "all" / model["path"]
-            self.assertTrue(
-                all((at.parent / file).is_file() for file in model["files"])
-            )
+            if n == 2:
+                next(iter((self.out / "model").glob("mesh*"))).write_bytes(b"cut")
+            if n == 3:
+                file = self.out / "seed-3.npy"
+                file.rename(self.out / "other")
+                file.symlink_to(self.out / "other")
+            if n < 2:
+                found.append(pages._playback(out, self.out / f"seed-{n}.npy", 2))
+        self.assertEqual(len(list((out / "model").glob("scene-*"))), 2)
+        self.assertEqual(len(list((out / "model").glob("mesh-*"))), 1)
+        for about, _, _ in found:
+            at = out / about["view"]["model"]["path"]
+            files = about["view"]["model"]["files"]
+            self.assertTrue(all((at.parent / file).is_file() for file in files))
             self.mj.MjModel.from_xml_path(str(at))
+        for n, text in ((2, "is not complete"), (3, "is a link")):
+            at = runs[n] / playback.FOLDER / f"seed-{n}.npy"
+            with self.assertRaisesRegex(ValueError, text):
+                pages._playback(self.out.parent / "new", at, 2)
+        with self.assertRaisesRegex(ValueError, "does not fit"):
+            pages._playback(out, runs[0] / playback.FOLDER / "seed-0.npy", 3)
 
     def test_a_scene_that_cannot_be_written_only_ends_the_playback(self):
-        self.out.parent.chmod(0o500)
-        self.addCleanup(self.out.parent.chmod, 0o700)
-        track = playback.Track(self.out if os.geteuid() else "/proc/no")
-        with self.assertWarnsRegex(UserWarning, "No playback from here on"):
+        track = playback.Track(self.out)
+        self.play(track, "seed-1")
+        broken = patch.object(mujoco_scene, "where", side_effect=MemoryError("full"))
+        with broken, self.assertWarnsRegex(UserWarning, "No playback of this run"):
             track(self.now, 0)
+        self.assertFalse(self.out.exists())  # the ledger may need the space
         track(self.now, 1)
-        track.save("seed-3")
+        track.save("seed-2")
+        with (
+            broken,
+            warnings.catch_warnings(),
+            patch("sys.stderr", io.StringIO()) as said,
+        ):
+            warnings.simplefilter("error")
+            playback.Track(self.out)(self.now, 0)
+        self.assertIn("No playback of this run", said.getvalue())
         other = playback.Track(self.out)  # another simulator
         other(SimpleNamespace(model=object()), 0)
         other.save("seed-3")
+
+    def test_a_shard_does_not_keep_any_number_of_scenes(self):
+        track = playback.Track(self.out)
+        self.play(track, "seed-1")
+        self.model.geom("lamp").size[0] = 0.2
+        with (
+            patch.object(playback, "MOST", track.size + 10),
+            self.assertWarnsRegex(UserWarning, "No playback of the later starts"),
+        ):
+            track(self.now, 0)
+        track(self.now, 1)
+        track.save("seed-2")
+        self.assertEqual([file.name for file in self.out.glob("*.npy")], ["seed-1.npy"])
