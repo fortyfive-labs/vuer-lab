@@ -419,6 +419,16 @@ def send(out, namespace: str, name: str, folder: str) -> str:
     return (sent.stdout.strip() or sent.stderr.strip()).splitlines()[-1]
 
 
+def file_times(namespace: str, name: str, folder: str) -> dict[str, tuple[str, str]]:
+    """When each file of a folder in a Source was stored, in an order without ties."""
+    words = ("--source", name, "--namespace", namespace, "--json")
+    shown = _dl("source", "browse", folder, *words)
+    if shown.returncode:
+        raise ValueError(f"dl could not list {name}/{folder}: {shown.stderr.strip()}")
+    files = {Path(at["path"]).name: at["modifiedAt"] for at in json.loads(shown.stdout)}
+    return {file: (str(at), file) for file, at in files.items()}
+
+
 def link(file, to) -> None:
     """The same file at another place, without a copy if that can be."""
     try:

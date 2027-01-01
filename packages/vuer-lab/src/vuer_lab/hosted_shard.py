@@ -6,11 +6,12 @@ import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .playback import FOLDER, MODEL
 from .plans import score_shard
+from .playback import FOLDER, MODEL
 from .policy_process import PolicyProcess, _is_root
 
 RESULT = "shard.tar.gz"  # the folder of ``score_shard``
+SCENE = "scene.tar.gz"  # the files of it that other shards probably have too
 
 
 def score(plan, shard, attempt, bundle, policy, inputs, out):
@@ -40,23 +41,30 @@ def _score(plan, shard, attempt, bundle, policy, inputs, out):
             folder / "run",
             inputs=inputs,
         )
-        _send(folder / "run", shard, out / RESULT)
+        _send(folder / "run", out)
 
 
-def _send(run, shard, to):
-    """Pack the folder of a shard, without the scene that the first one sends.
+def _send(run, out):
+    """Pack the folder of a shard, with what every start needs of the scene by itself.
 
-    Most tasks have one scene for all starts. A file of a scene counts as such if every
-    start of this shard has it, and there are several.
+    Most tasks have one scene for all starts, so one shard's is enough for the pages.
     """
-    starts = [
-        set(json.loads(at.read_text(encoding="utf-8"))["files"])
-        for at in (run / FOLDER).glob("seed-*.json")
-    ]
-    spare = set.intersection(*starts) if shard and len(starts) > 1 else ()
+    starts = [*scene_files(run).values()]
+    spare = set.intersection(*starts) if starts else set()
     spare = {os.path.join(".", FOLDER, MODEL, name) for name in spare}
-    with tarfile.open(to, "w:gz", compresslevel=6) as archive:
+    with tarfile.open(out / RESULT, "w:gz", compresslevel=6) as archive:
         archive.add(run, ".", filter=lambda at: None if at.name in spare else at)
+    with tarfile.open(out / SCENE, "w:gz", compresslevel=6) as archive:
+        for name in sorted(spare):
+            archive.add(run / name, name)
+
+
+def scene_files(run) -> dict[str, set[str]]:
+    """The names of the files that the playback of each start of a shard needs."""
+    return {
+        at.stem: set(json.loads(at.read_text(encoding="utf-8"))["files"])
+        for at in (run / FOLDER).glob("seed-*.json")
+    }
 
 
 def _close(policy, bundle, out):

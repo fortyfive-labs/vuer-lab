@@ -625,13 +625,13 @@ dl bundle run 'my-team/yam-tasks@15#cube-lift' policy.py --episodes 100
 ```
 
 ```text
-Evaluation  cube-lift-7f3a
+Evaluation  cube-lift-7f3a91c2
 Task        my-team/yam-tasks@15#cube-lift
 Policy      policy.py  sha256:be74c7b89881…
 Starts      drawn at random
 Score       87 of 100 starts passed, 87% (95% interval 79% to 92%)
 Failed      not_held_above_table 13
-Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a?view=visualize
+Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a91c2?view=visualize
 ```
 
 - **The policy** is one `.py` file, `oracle` or `nop`. Give it other files, such as a checkpoint,
@@ -647,14 +647,16 @@ Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a
   timeout_s: 600
   ```
 
-- **Up to 20 runs at the same time** share the starts, each with at least 5. A run that the platform
-  lost is tried again, twice at most. One that used up its time, memory or disk is not: then there
-  is no pass rate, and the finished starts are in the result.
-- **It goes on without your computer.** `--detach` does not wait. `dl bundle result NAME` waits, from
-  any computer with your login, and `dl bundle cancel NAME` stops it. The same command with the same
-  `--name` finds its evaluation again and starts nothing twice.
-- **The result is private**, in your Source `evaluations`. The policy, its files and the bundle are
-  kept in `evaluation-files`.
+- **Up to 20 runs at the same time** share the starts, as a rule 5 or more each. A run that the
+  platform lost is tried again, twice at most while you wait. One that used up its time, memory or
+  disk is not, and its starts have no result. Then there is no pass rate, only the results of the
+  other runs.
+- **You need not wait.** With `--detach`, or after Ctrl-C, runs that have begun go on without your
+  computer. `dl bundle result NAME` waits for the rest, from any computer with your login, starts
+  again what was lost, and fills the page. `dl bundle cancel NAME` stops all runs for good. The same
+  command with the same `--name` finds its evaluation again and starts nothing twice.
+- **The result is in your own Sources.** The first evaluation makes two, both private:
+  `evaluations` has the pages, and `evaluation-files` the policy, its files and the bundle.
 - **The policy is kept apart** from the task, the starts and the score. It can reach the internet.
 
 **See the result in a DreamLake Source.** `vuer-lab upload runs/3 my-team/evaluations` copies the

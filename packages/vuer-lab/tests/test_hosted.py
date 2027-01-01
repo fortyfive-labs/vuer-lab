@@ -14,7 +14,7 @@ from unittest.mock import patch
 from test_ledger import LIFT, STORED, Tasks
 
 from vuer_lab import hosted, hosted_shard
-from vuer_lab.runs import PLAN, verify_run
+from vuer_lab.runs import verify_run
 from vuer_lab.tested import installed
 
 HOSTED = unittest.skipUnless(find_spec("dreamlake"), "install vuer-lab[hosted]")
@@ -27,20 +27,31 @@ class Folders(hosted.DreamLake):
     def __init__(self, at):
         super().__init__("me")
         self.at, self.runs, self.ends, self.shown = at, {}, {}, []
+        self.records, self.stops, self.scenes = {}, set(), []
         self.lock = threading.Lock()
 
     def find(self, name):
-        found = [*(self.at / hosted.PAGES).glob(f"*/{name}/{PLAN}")]
-        return f"{found[0].parents[2].name}/{name}" if found else None
+        return self.records.get(name)
+
+    def claim(self, record, *, alone):
+        # As in a Source, whoever is first has the name.
+        return self.records.setdefault(record["plan"]["name"], record)
+
+    def stop(self, name):
+        self.stops.add(name)
+
+    def stopped(self, name):
+        return name in self.stops
 
     def read(self, folder, file):
         at = self.at / hosted.PAGES / folder / file
         return json.loads(at.read_text()) if at.exists() else None
 
-    def show(self, folder, out):
+    def show(self, folder, *parts):
         self.shown.append(folder)
-        to = self.at / hosted.PAGES / folder
-        shutil.copytree(out, to, dirs_exist_ok=True)
+        for part in parts:
+            to = self.at / hosted.PAGES / folder
+            shutil.copytree(part, to, dirs_exist_ok=True)
 
     def keep(self, digest, name, write):
         at = self._kept(digest, name)
@@ -58,33 +69,33 @@ class Folders(hosted.DreamLake):
     def compute(self):
         return "team/machines"
 
-    def submit(self, plan, settings, shard, attempt):
-        key = self._key(plan, shard, attempt)
+    def submit(self, record, shard, attempt):
+        key = self._key(record["plan"], shard, attempt)
         with self.lock:
-            self.runs.setdefault(key, (plan, settings, shard, attempt))
+            self.runs.setdefault(key, (record, shard, attempt))
         return key
 
-    def started(self, plan, settings, shard, attempt):
-        key = self._key(plan, shard, attempt)
+    def started(self, record, shard, attempt):
+        key = self._key(record["plan"], shard, attempt)
         return key if key in self.runs else None
 
-    def cancel(self, run, settings):
+    def cancel(self, run, record):
         import dreamlake.lakeshore as dls
 
         fresh = run not in self.ends
         self.ends.setdefault(run, dls.RunCancelled("the run was cancelled"))
         return fresh
 
-    def wait(self, run, settings, to):
-        plan, settings, shard, attempt = self.runs[run]
-        ended = self.ends.get(run)
+    def wait(self, run, record, to):
+        record, shard, attempt = self.runs[run]
+        plan, ended = record["plan"], self.ends.get(run)
         if isinstance(ended, Exception):
             raise ended
         policy = plan["policy"]
         if ended is None:
             out = self.ends[run] = self.at / run.replace("/", "-")
             out.mkdir()
-            inputs = settings["inputs"].items()
+            inputs = record["inputs"].items()
             with self.lock:  # one process, so one simulation at a time
                 hosted_shard.score(
                     plan,
@@ -95,7 +106,14 @@ class Folders(hosted.DreamLake):
                     {k: self._kept(plan["inputs"][k], name) for k, name in inputs},
                     out,
                 )
-        with tarfile.open(self.ends[run] / hosted.RESULT) as archive:
+        return self._unpacked(run, hosted.RESULT, to)
+
+    def scene(self, run, record, to):
+        self.scenes.append(run)
+        self._unpacked(run, hosted.SCENE, to)
+
+    def _unpacked(self, run, name, to):
+        with tarfile.open(self.ends[run] / name) as archive:
             archive.extractall(to, filter="data")
         return to
 
@@ -123,14 +141,18 @@ class Hosted(Tasks):
         return hosted.start(self.lake, self.root, task, policy, **options)
 
     def finish(self, started, scored=lambda answer: None):
-        return hosted.finish(self.lake, *started, lambda *done: None, scored)
+        return hosted.finish(self.lake, started, lambda *done: None, scored)
+
+    def key(self, record, shard, attempt=1):
+        return self.lake._key(record["plan"], shard, attempt)
 
     def test_one_command_scores_a_policy_on_new_starts(self):
-        plan, settings, folder = started = self.start()
+        started = self.start()
+        plan, folder = started["plan"], started["folder"]
         self.assertEqual(plan["starts"], "drawn")
         self.assertEqual([len(shard) for shard in plan["shards"]], [2, 2, 1])
-        self.assertEqual(settings["config"]["compute"], "team/machines")
-        self.assertEqual(settings["config"]["resources"], hosted.RESOURCES)
+        self.assertEqual(started["config"]["compute"], "team/machines")
+        self.assertEqual(started["config"]["resources"], hosted.RESOURCES)
         self.assertEqual(folder, f"cube-raise/{plan['name']}")
         pages = self.lake.at / hosted.PAGES / folder
         self.assertIn("Not finished: 0 of 5", (pages / "README.md").read_text())
@@ -171,7 +193,7 @@ class Hosted(Tasks):
             with self.assertRaisesRegex(ValueError, f"already, with other {text}"):
                 self.start(name="mine", **options)
         given = self.start(name="given", seeds=[4, 1, 3])
-        self.assertEqual(given[0]["starts"], "given")
+        self.assertEqual(given["plan"]["starts"], "given")
         self.assertEqual(self.start(name="given", seeds=[4, 1, 3]), given)
         with self.assertRaisesRegex(ValueError, "with other starts"):
             self.start(name="given", seeds=[4, 1, 2])
@@ -182,39 +204,121 @@ class Hosted(Tasks):
         started = self.start(seeds=[0, 1, 3, 4, 6, 7], name="tries")
         lost, full = dls.WorkerLost("gone"), dls.OutOfMemory("too much")
         self.lake.ends |= {
-            "me/tries/shard-0/attempt-1": lost,
-            "me/tries/shard-1/attempt-1": full,
-            "me/tries/shard-2/attempt-1": dls.SetupFailed("no network"),
-            "me/tries/shard-2/attempt-2": lost,
-            "me/tries/shard-2/attempt-3": lost,
+            self.key(started, 0): lost,
+            self.key(started, 1): full,
+            self.key(started, 2, 1): dls.SetupFailed("no network"),
+            self.key(started, 2, 2): dls.InputError("it waited too long"),
+            self.key(started, 2, 3): lost,
         }
         answer = self.finish(started)
         self.assertEqual((answer["complete"], answer["rate"]), (False, None))
         self.assertEqual([r["seed"] for r in answer["results"]], [0, 1])
         self.assertEqual({r["attempt"] for r in answer["results"]}, {2})
         self.assertEqual(answer["ended"], {"1": "too much", "2": "gone"})
-        runs = sorted(self.lake.runs)
-        self.assertEqual(
-            [run.removeprefix("me/tries/shard-").split("/attempt-") for run in runs],
-            [["0", "1"], ["0", "2"], ["1", "1"], ["2", "1"], ["2", "2"], ["2", "3"]],
-        )
-        text = hosted.report(started[0], answer)
+        places = [(0, 1), (0, 2), (1, 1), (2, 1), (2, 2), (2, 3)]
+        runs = {self.key(started, *place) for place in places}
+        self.assertEqual(set(self.lake.runs), runs)
+        text = hosted.report(started["plan"], answer)
         self.assertIn("not finished, 2 of 6 starts have a result", text)
         self.assertIn("1 runs: too much", text)
-        # Asking again finds the same runs.
-        self.assertEqual(self.finish(started), answer)
-        self.assertEqual(sorted(self.lake.runs), runs)
+        # Asking again tries only what was lost. The last attempt counts, and no other.
+        del self.lake.ends[self.key(started, 0)]
+        answer = self.finish(started)
+        self.assertEqual(answer["ended"], {"1": "too much"})
+        attempts = {r["seed"]: r["attempt"] for r in answer["results"]}
+        self.assertEqual(attempts, {0: 2, 1: 2, 6: 4, 7: 4})
+        self.assertEqual(set(self.lake.runs), runs | {self.key(started, 2, 4)})
 
     def test_a_cancelled_evaluation_starts_nothing_any_more(self):
-        plan, settings, folder = started = self.start(name="stop")
+        import dreamlake.lakeshore as dls
+
+        started = self.start(name="stop")
         for shard in (0, 1):
-            self.lake.submit(plan, settings, shard, 1)
-        self.lake.wait("me/stop/shard-0/attempt-1", settings, self.work / "one")
-        self.assertEqual(hosted.cancel(self.lake, *started), 1)
+            self.lake.submit(started, shard, 1)
+        self.lake.wait(self.key(started, 0), started, self.work / "one")
+        self.assertEqual(hosted.cancel(self.lake, started), 1)
         answer = self.finish(started)
         self.assertEqual(len(answer["results"]), 2)
         self.assertEqual(set(answer["ended"]), {"1", "2"})
         self.assertEqual(len(self.lake.runs), 2)
+        with self.assertRaisesRegex(ValueError, "stop was cancelled"):
+            self.start(name="stop")
+        # Another computer waits, and its run is lost at that moment.
+        started = self.start(name="late", episodes=2)
+
+        def lost(run, record, to):
+            self.lake.stop("late")
+            raise dls.WorkerLost("gone")
+
+        with patch.object(self.lake, "wait", lost):
+            self.assertEqual(self.finish(started)["ended"], {"0": "gone"})
+        self.assertNotIn(self.key(started, 0, 2), self.lake.runs)
+        # Somebody cancels between the look and the start, so nobody else sees this run.
+        started = self.start(name="between", episodes=2)
+        submit = self.lake.submit
+
+        def begin(*words):
+            self.lake.stop("between")
+            return submit(*words)
+
+        with patch.object(self.lake, "submit", begin):
+            answer = self.finish(started)
+        self.assertEqual(answer["ended"], {"0": hosted.CANCELLED})
+
+    def test_a_name_belongs_to_whoever_was_first(self):
+        first = self.start(name="mine")
+        # This computer looked before the other one had stored anything.
+        with patch.object(self.lake, "find", lambda name: None):
+            self.assertEqual(self.start(name="mine"), first)
+            with self.assertRaisesRegex(ValueError, "with other starts"):
+                self.start(name="mine", episodes=6)
+        self.assertTrue(self.finish(first)["complete"])
+
+    def test_an_interrupted_evaluation_can_be_finished(self):
+        def cut(folder, *parts):
+            show(folder, *parts[:-1])
+            raise KeyboardInterrupt
+
+        show = self.lake.show
+        with patch.object(self.lake, "show", cut), self.assertRaises(KeyboardInterrupt):
+            self.start(name="mine")
+        started = self.lake.find("mine")
+        with patch.object(self.lake, "show", cut), self.assertRaises(KeyboardInterrupt):
+            self.finish(started)
+        runs = len(self.lake.runs)
+        shutil.rmtree(self.lake.at / hosted.PAGES)
+        self.assertTrue(self.finish(started)["complete"])
+        pages = self.lake.at / hosted.PAGES / started["folder"]
+        self.assertTrue((pages / "starts").is_dir())
+        self.assertEqual(len(self.lake.runs), runs)
+
+    def test_a_scene_comes_from_a_shard_that_has_it(self):
+        def left(shard, *starts):
+            """What ``wait`` and then ``scene`` unpack."""
+            run = self.work / f"shard-{shard}"
+            run.mkdir()
+            made = self.work / f"made-{shard}"
+            (made / "playback/model").mkdir(parents=True)
+            for seed, files in enumerate(starts):
+                text = json.dumps({"files": files.split()})
+                (made / f"playback/seed-{seed}.json").write_text(text)
+                for name in files.split():
+                    (made / "playback/model" / name).write_text(name)
+            hosted_shard._send(made, made)
+            self.lake.ends[self.key(started, shard)] = made
+            self.lake.submit(started, shard, 1)
+            self.lake._unpacked(self.key(started, shard), hosted.RESULT, run)
+            return 1, run, None
+
+        started = self.start(name="scenes")
+        shards = {
+            2: left(2, "arm jug", "arm jug"),
+            1: left(1, "arm cup", "arm cup"),
+            0: (1, None, "too much"),
+            3: left(3, "arm cup", "arm jug"),
+        }
+        hosted._scenes(self.lake, started, shards)
+        self.assertEqual(self.lake.scenes, [self.key(started, n) for n in (1, 2)])
 
     def test_inputs_keep_their_names(self):
         weights = self.work / "weights.txt"
@@ -247,6 +351,8 @@ class Hosted(Tasks):
             ({"policy": broken}, "is not Python"),
             ({"name": "a/b"}, "needs a name"),
             ({"seeds": [1, 1]}, "must not repeat"),
+            ({"inputs": {"my-model": broken}}, "'my-model' cannot be the name"),
+            ({"policy": "oracle:fast"}, "no solution"),
             ({"episodes": 0}, "1 to 1000 starts, not 0"),
             ({"episodes": 1001}, "1 to 1000 starts, not 1001"),
         ):
@@ -267,12 +373,12 @@ class Hosted(Tasks):
             with self.subTest(text), self.assertRaisesRegex(ValueError, why):
                 hosted.read_config(file)
         file.write_text("compute: a/b\nresources: {gpu: 1}\ntimeout_s: 60\n")
-        config = self.start(config=hosted.read_config(file))[1]["config"]
+        config = self.start(config=hosted.read_config(file))["config"]
         self.assertEqual((config["compute"], config["timeout_s"]), ("a/b", 60))
         self.assertEqual(config["resources"], {**hosted.RESOURCES, "gpu": 1})
 
     def test_many_starts_are_still_at_most_twenty_runs(self):
-        plan = self.start(episodes=1000)[0]
+        plan = self.start(episodes=1000)["plan"]
         self.assertEqual({len(shard) for shard in plan["shards"]}, {50})
         self.assertEqual(len(plan["shards"]), hosted.SHARDS)
 
@@ -291,6 +397,8 @@ class Hosted(Tasks):
         code, out, _ = run(*words, "--name", "cli", "--detach")
         self.assertEqual((code, len(self.lake.runs)), (0, 2))
         self.assertIn("dl bundle result cli", out)
+        code, out, _ = run(*words, "--name", "cli", "--detach", "--json")
+        self.assertEqual((code, json.loads(out)["name"]), (0, "cli"))
         code, out, err = run("result", "cli")
         self.assertEqual(code, 0)
         self.assertIn("3 of 3 starts passed, 100%", out)
@@ -304,31 +412,33 @@ class Hosted(Tasks):
             self.assertEqual((code, out), (1, ""))
             self.assertIn(f"error: me has no evaluation {name}", err)
 
-    def test_a_scene_travels_once_and_the_archive_is_always_the_same(self):
-        def sent(shard, *starts):
-            run = self.work / f"{shard}-{len(starts)}"
+    def test_a_scene_travels_by_itself_and_the_archive_is_always_the_same(self):
+        def sent(*starts):
+            run = self.work / f"run-{len(starts)}-{len(set(starts))}"
             (run / "playback/model").mkdir(parents=True)
             for seed, files in enumerate(starts):
                 text = json.dumps({"files": files.split()})
                 (run / f"playback/seed-{seed}.json").write_text(text)
                 for name in files.split():
                     (run / "playback/model" / name).write_text(name)
-            hosted_shard._send(run, shard, self.work / "a.tar.gz")
-            with tarfile.open(self.work / "a.tar.gz") as archive:
-                names = [name for name in archive.getnames() if "/model/" in name]
-            return " ".join(sorted(Path(name).name for name in names))
+            hosted_shard._send(run, self.work)
+            found = []
+            for file in (hosted.RESULT, hosted.SCENE):
+                with tarfile.open(self.work / file) as archive:
+                    names = [name for name in archive.getnames() if "/model/" in name]
+                found.append(" ".join(sorted(Path(name).name for name in names)))
+            return tuple(found)
 
-        self.assertEqual(sent(0, "arm cup", "arm cup"), "arm cup")
-        self.assertEqual(sent(1, "arm cup", "arm cup"), "")
-        self.assertEqual(sent(1, "arm cup", "arm jug", "arm cup"), "cup jug")
-        self.assertEqual(sent(1, "arm cup"), "arm cup")
-        self.assertEqual(sent(1), "")
+        self.assertEqual(sent("arm cup", "arm cup"), ("", "arm cup"))
+        self.assertEqual(sent("arm cup", "arm jug", "arm cup"), ("cup jug", "arm"))
+        self.assertEqual(sent("arm cup"), ("", "arm cup"))
+        self.assertEqual(sent(), ("", ""))
         for name in ("one", "two"):
             hosted._pack(self.root, self.work / name)
         self.assertEqual(*((self.work / n).read_bytes() for n in ("one", "two")))
 
     def test_the_plan_names_the_packages_of_the_container(self):
         with patch.object(hosted, "SIMULATOR", {"mujoco": "1.2.3"}):
-            packages = self.start()[0]["packages"]
+            packages = self.start()["plan"]["packages"]
         ours = installed(("vuer-lab", "vuer-env"))
         self.assertEqual(packages, ours | {"mujoco": "1.2.3"})
