@@ -518,6 +518,15 @@ class Runs(Tasks):
         for name, values in env.scoring.ledger.columns.items():
             self.assertEqual(seen[0].columns[name], values)
 
+    def test_a_name_with_a_line_separator_is_read_back(self):
+        (self.folder / "score.py").write_text(
+            SCORE + '        ledger.metric("high\\u2028low", 1)\n'
+        )
+        out = self.root / "run"
+        run_evaluation(self.open(), "oracle", [0], out=out)
+        again = verify_run(out, load_scoring(self.folder).verify)
+        self.assertEqual([r["verdict"] for r in again], ["passed"])
+
     def test_a_policy_that_breaks(self):
         policy = self.root / "broken.py"
         policy.write_text(

@@ -9,6 +9,7 @@ import warnings
 from collections.abc import Mapping, Sequence
 from itertools import chain
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .agents import is_agent, solution
@@ -18,6 +19,8 @@ from .closed import refuse_open_files
 from .config import check_seeds
 from .dash import dash_episodes
 from .episodes import run_seed
+from .playback import FOLDER as PLAYBACK
+from .playback import Track
 from .policy_process import PolicyProcess, _is_root
 from .remote_policy import RemotePolicy
 from .tasks.scoring import BROKE, SCORE, VERIFIER, Ledger, judge
@@ -142,7 +145,8 @@ class _Record:
         names = ("aggregate.json", "cicd.json", ".dreamrc")
         out, wrote = self.folder.parent, [self.folder, self.reward]
         wrote += [out / name for name in (*names, *self.views)]
-        inside = [file for path in wrote if path.is_dir() for file in path.iterdir()]
+        wrote.append(out / PLAYBACK)
+        inside = [file for path in wrote if path.is_dir() for file in path.rglob("*")]
         give_to(self.owner, (*inside, *filter(Path.exists, wrote), *self.ours))
 
     def show(self):
@@ -189,6 +193,7 @@ def run_evaluation(
     max_steps: int | None = None,
     name: str | None = None,
     shard: tuple[str, str, int] | None = None,
+    playback: bool = False,
     say=lambda result: None,
 ) -> list[dict]:
     """Run a policy file, an agent or a ``RemotePolicy`` from each start, and judge it.
@@ -200,7 +205,8 @@ def run_evaluation(
     of the task and the environment. ``name`` is what the task is called there, instead
     of its ID. ``say`` is called with each result. ``shard`` is for ``vuer_lab.plans``: the
     name of the evaluation that this run is a part of, the name of the part, and which
-    attempt this is.
+    attempt this is. ``playback`` also keeps where everything was at every step, and the
+    scene, for the pages that ``merge_shards`` makes.
 
     ``starts`` is stored as you give it and says where the seeds are from: ``"practice"``
     for the ones that everybody uses, 0 and up, ``"drawn"`` for ``draw_seeds``, and
@@ -229,6 +235,8 @@ def run_evaluation(
     if out is not None:
         context["tested"] = describe_files(host, policy, steps)
         record = _Record(out, name, seeds, context, shard)
+    if playback and record and host.scoring:
+        host.scoring.watch = Track(record.folder.parent / PLAYBACK)
     results, stopped = [], None
     try:
         for seed in seeds:
@@ -240,6 +248,8 @@ def run_evaluation(
             result = run_seed(env, policy, seed, steps)
             if "verdict" not in result:
                 result |= _outcome(result)
+            if host.scoring and host.scoring.watch:
+                host.scoring.watch.save(f"seed-{seed}")
             if save_curves and host.scoring:
                 try:
                     url = save_curves(record.id, result, host.scoring.ledger)
@@ -258,7 +268,7 @@ def run_evaluation(
         raise
     finally:
         if host.scoring:
-            host.scoring.trial = None
+            host.scoring.trial = host.scoring.watch = None
         policy.close()
         if record:
             record.close([result["verdict"] for result in results], stopped)
@@ -284,7 +294,35 @@ def verify_run(out, verify, task: str | None = None) -> list[dict]:
     the run ended with. An episode that never ended is left out. ``out`` may also be the
     folder that ``vuer_lab.plans.merge_shards`` made.
     """
-    ledgers, results = {}, []
+    results = []
+    for trial, ledger in episodes(out):
+        ran, attempt = trial["context"]["task"], trial["attempt"]
+        if task is not None and _task_id(ran) != _task_id(task):
+            raise ValueError(f"This run is of the task {ran}, not {task}")
+        if attempt["execution"] != "completed":
+            continue
+        if ledger is None:
+            raise ValueError(
+                "This run has no numbers to judge: its task had no score.py"
+            )
+        reason = attempt.get("reason") or ""
+        error = reason.removeprefix(BROKE) if reason.startswith(BROKE) else None
+        verdict, reason = judge(verify, ledger, error)
+        results.append(
+            {
+                "seed": trial["parameters"]["seed"],
+                "verdict": verdict,
+                "reason": reason,
+                "results": ledger.results,
+                "before": attempt["verdict"],
+            }
+        )
+    return results
+
+
+def episodes(out):
+    """Each episode of a run that ended, with its ``Ledger``, or ``None`` without one."""
+    ledgers = {}
     for event in chain.from_iterable(map(_events, _journals(out))):
         if event["type"] == "run.created":
             trials = {trial["id"]: trial for trial in event["snapshot"]["trials"]}
@@ -294,30 +332,7 @@ def verify_run(out, verify, task: str | None = None) -> list[dict]:
                 ledgers[name] = Ledger(trials[name]["context"]["step_s"])
             _extend(ledgers[name], event["samples"])
         elif event["type"] == "trial.finished":
-            trial, attempt = event["trial"], event["trial"]["attempt"]
-            ran = trial["context"]["task"]
-            if task is not None and _task_id(ran) != _task_id(task):
-                raise ValueError(f"This run is of the task {ran}, not {task}")
-            if attempt["execution"] != "completed":
-                continue
-            if trial["id"] not in ledgers:
-                raise ValueError(
-                    "This run has no numbers to judge: its task had no score.py"
-                )
-            ledger = ledgers.pop(trial["id"])
-            reason = attempt.get("reason") or ""
-            error = reason.removeprefix(BROKE) if reason.startswith(BROKE) else None
-            verdict, reason = judge(verify, ledger, error)
-            results.append(
-                {
-                    "seed": trial["parameters"]["seed"],
-                    "verdict": verdict,
-                    "reason": reason,
-                    "results": ledger.results,
-                    "before": attempt["verdict"],
-                }
-            )
-    return results
+            yield event["trial"], ledgers.pop(event["trial"]["id"], None)
 
 
 def changed_scoring(out, folder) -> list[str]:
@@ -342,7 +357,8 @@ def changed_scoring(out, folder) -> list[str]:
 def upload(out, source: str) -> str:
     """Copy a finished run to ``NAMESPACE/SOURCE`` and return what ``dl`` says.
 
-    The Source is made private if there is none. The run gets a folder of its own,
+    The Source is made private if there is none, and if the run is a merged evaluation,
+    that new Source gets a page with all of its evaluations. The run gets a folder of its own,
     ``TASK/`` and the start of its ID. For an evaluation in shards, that is its name and
     the start of the digest of its plan.
     """
@@ -361,6 +377,12 @@ def upload(out, source: str) -> str:
         raise ValueError(f"dl could not make {source}: {made.stderr.strip()}")
     row, run = report["rows"][0], report["evaluationId"]
     merged = (out / PLAN).is_file()
+    if merged and not made.returncode:  # a new Source shows all its evaluations
+        from .pages import OVERVIEW
+
+        with TemporaryDirectory() as folder:
+            (Path(folder) / ".dreamrc").write_text(OVERVIEW, encoding="utf-8")
+            _dl("source", "upload", f"{folder}/.dreamrc", "--source", name, *at)
     if merged or row["jobId"] != "local":  # two plans may have the same name
         run += "-" + row["context"]["plan"].removeprefix("sha256:")[:6]
         if not merged:
@@ -401,7 +423,8 @@ def _journals(out):
 
 
 def _events(path):
-    lines = path.read_text(encoding="utf-8").splitlines()
+    # Not splitlines(), which also splits at characters that JSON leaves in a text.
+    lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
     for number, line in enumerate(lines, 1):
         try:
             yield json.loads(line)

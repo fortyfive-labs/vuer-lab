@@ -127,6 +127,7 @@ class Scoring:
     def __init__(self, Score, verify, folder: Path | None = None):
         self.Score, self.verify, self.folder = Score, verify, folder
         self.trial = None  # set it before a reset to store the next episode
+        self.watch = None  # called at every step with the scene and the number of steps
         self.ledger = self.outcome = self._score = None
 
     def validate(self, scene):
@@ -141,6 +142,8 @@ class Scoring:
     def check(self, scene):
         """Write down one step. There is no verdict before the episode is over."""
         self._score.step(scene, self.ledger)
+        if self.watch is not None:
+            self.watch(scene, self.ledger.steps)
         self.ledger.next_step()
         return False
 

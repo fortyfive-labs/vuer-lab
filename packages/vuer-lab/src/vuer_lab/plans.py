@@ -17,6 +17,8 @@ from pathlib import Path
 from .agents import is_agent
 from .bundles import _read_bundle, open_task, task_env, task_folder, task_name
 from .config import check_seeds
+from .pages import write_pages
+from .playback import tell
 from .policy_process import PolicyProcess, _is_root
 from .runs import (
     LEDGER,
@@ -149,12 +151,18 @@ def score_shard(
             max_steps=plan["max_steps"],
             name=plan["task"],
             shard=(plan["name"], _job(shard), attempt),
+            playback=True,
             say=say,
         )
 
 
 def merge_shards(
-    plan: Mapping, runs: Iterable, out, *, newest: Mapping[int, int] | None = None
+    plan: Mapping,
+    runs: Iterable,
+    out,
+    *,
+    newest: Mapping[int, int] | None = None,
+    policy: Path | None = None,
 ) -> dict:
     """Put the folders of ``score_shard`` together in the new folder ``out``.
 
@@ -166,6 +174,10 @@ def merge_shards(
     ``missing``, the other seeds, and ``unfinished``, the numbers of the shards that did not
     end well. ``rate`` is the share of fair starts that passed. It is ``None`` unless
     ``complete`` is true. ``vuer-lab verify`` judges ``out`` again.
+
+    ``out`` is also a folder for a DreamLake Source: a page with the score, a square for
+    each start, and every start with its curves and its playback. ``policy`` is the file
+    that was scored, to keep a copy there.
     """
     try:
         from dreamlake_eval import manifest, merge_reports, write_aggregate
@@ -174,6 +186,8 @@ def merge_shards(
     plan, out = _check(plan), Path(os.path.realpath(out))
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise FileExistsError(f"{out} is in use. Choose a new folder")
+    if policy is not None and _describe_policy(policy) != plan["policy"]:
+        raise ValueError(f"{policy} is not the policy of {plan['name']}")
     found = {}
     for run in map(Path, runs):
         place, report = _read(plan, run)
@@ -202,21 +216,19 @@ def merge_shards(
         to.mkdir(parents=True)
         shutil.copyfile(run / LEDGER / "events.jsonl", to / "events.jsonl")
         (to / "eval.json").write_text(json.dumps(report), encoding="utf-8")
-    metrics = {
-        name
-        for place in counted
-        for trial in found[place][1]["trials"]
-        for name in trial["attempt"]["metrics"]
-    }
     made = write_aggregate(
         declared,
         [_kept(out, *place) / "eval.json" for place in counted],
         out,
-        metrics=sorted(metrics),
+        metrics=[],
     )
     answer = _answer(plan, made, last)
     if answer["rate"] is not None:
         (out / REWARD_FILE).write_text(f"{answer['rate']}\n")
+    try:
+        write_pages(plan, out, answer, [found[p][0] for p in sorted(counted)], policy)
+    except Exception as error:  # the score is there, and ``verify`` can read it
+        tell(f"The pages in {out} are not complete: {error!r}")
     if _is_root():
         give_to(owner, (*out.rglob("*"), out, *ours), stacklevel=3)
     return answer

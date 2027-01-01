@@ -597,7 +597,8 @@ file.write_text(json.dumps(plan))
 score_shard(plan, 0, 1, "yam-tasks", "policy.py", "shards/0")
 
 # When they are done:
-merged = merge_shards(plan, sorted(Path("shards").iterdir()), "runs/3")
+shards = sorted(Path("shards").iterdir())
+merged = merge_shards(plan, shards, "runs/3", policy="policy.py")
 print(merged["rate"], merged["missing"], merged["unfinished"])
 ```
 
@@ -614,6 +615,24 @@ print(merged["rate"], merged["missing"], merged["unfinished"])
 - **As root, run one shard at a time in a container.** Ending a policy ends all programs of its user.
 - `verify` and `upload` take the merged folder like any other run. It keeps the plan and the
   ledgers of all attempts.
+
+**See the result in a DreamLake Source.** `vuer-lab upload runs/3 my-team/evaluations` copies the
+merged folder. Open it there and choose **Visualize**:
+
+- **The score**, with its 95% interval, why starts failed, and one square for each start.
+- **`starts/`** has one folder for each start. Visualize plays it back in the browser, above the
+  curves of `score.py`. The playback needs a scene in MuJoCo, and nothing from its author. The
+  other simulators show only the curves.
+- **The scene is copied too**, with its meshes and pictures. Whoever can open the Source can
+  open them, so make it as private as the bundle.
+- **A large scene is made smaller**, to about 16 MB. Its meshes get coarser first. Then things are
+  left out, far ones before near ones. Nothing that moves is left out, so a scene where that alone
+  is larger stays larger.
+- **Not in the playback:** cloth and other soft bodies, tendons, and what changes during an
+  episode without a joint, such as a colour. The page names what is missing.
+- **`policy/`** has the policy that was scored, if you gave it to `merge_shards`.
+- **A Source that `upload` makes** also shows all its evaluations below each other. An existing
+  Source keeps its own `.dreamrc`.
 
 **The policy runs on another machine**, for example a GPU server, while the evaluation runs in
 a job that can connect out but that nothing can connect to. Set `VUER_ENV_TOKEN` to the same

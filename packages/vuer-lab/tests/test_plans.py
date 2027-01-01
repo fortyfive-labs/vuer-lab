@@ -209,7 +209,8 @@ class Shards(Tasks):
         out = self.files / "all"
         self.assertEqual(out.stat().st_mode & 0o777, 0o700)
         names = {file.name for file in _written(out)}
-        self.assertLessEqual({"plan.json", "events.jsonl", "aggregate.json"}, names)
+        known = {"plan.json", "events.jsonl", "aggregate.json", "cicd.json"}
+        self.assertLessEqual(known | {"steps.csv", "episode.json"}, names)
         self.assertTrue(tested._skipped(out))
         self.assertEqual(tested.describe_checkout(self.root), plan["bundle"])
         # Other programs write beside a run, as with its videos or while it is saved.
@@ -232,6 +233,20 @@ class Shards(Tasks):
         places = [words[words.index("--to") + 1] for words in sent if "--to" in words]
         self.assertRegex(places[0], r"^cube-raise/raise-1-[0-9a-f]{6}$")
         self.assertEqual(places[1], f"{places[0]}/shard-000/attempt-1")
+        # Only a new Source gets the page with all evaluations. It may have its own.
+        pages = [words for words in sent if words[2].endswith("/.dreamrc")]
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(pages[0][3:], ("--source", "scores", "--namespace", "team"))
+        sent.clear()
+        with (
+            patch("vuer_lab.runs.shutil.which", lambda name: name),
+            patch("vuer_lab.runs._dl", side_effect=dl) as ran,
+        ):
+            ran.return_value.stderr, ran.return_value.stdout = "already exists", ""
+            ran.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, "could not upload"):
+                runs.upload(out, "team/scores")
+        self.assertEqual([words[1] for words in sent], ["create", "upload"])
 
     def test_a_plan_that_makes_no_sense(self):
         for options, text in (
