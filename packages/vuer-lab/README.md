@@ -623,8 +623,8 @@ merged folder. Open it there and choose **Visualize**:
 - **`starts/`** has one folder for each start. Visualize plays it back in the browser, above the
   curves of `score.py`. The playback needs a scene in MuJoCo, and nothing from its author. The
   other simulators show only the curves.
-- **The playback has what is near the robot**, up to about 12 MB, and the page says how much was
-  left out. Cloth and other soft bodies are not in it.
+- **The playback has what is near the robot**, up to about 16 MB, and the page says how much was
+  left out. The meshes of a heavy robot get coarser, by up to 4 mm. Cloth and other soft bodies are not in it.
 - **`policy/`** has the policy that was scored, if you gave it to `merge_shards`.
 - **A Source that `upload` makes** also shows all its evaluations below each other. An existing
   Source keeps its own `.dreamrc`.

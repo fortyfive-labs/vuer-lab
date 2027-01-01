@@ -17,7 +17,10 @@ import numpy as np
 
 FOLDER = "playback"  # in the folder of a run
 ABOUT, MODEL = "about.json", "model"
-BUDGET = 12_000_000  # bytes of one scene, for a page that opens in a few seconds
+BUDGET = 16_000_000  # bytes of one scene, for a page that opens in a few seconds
+# Points of a mesh that are so many metres apart are joined, if all is too much. What does
+# not move gets no coarser than FINE, which nobody sees.
+CELLS, FINE, WIDE = (0, 0.001, 0.002, 0.004), 0.002, 1024
 _TYPES = "plane hfield sphere capsule ellipsoid cylinder box mesh".split()
 _PLANE, _HFIELD, _MESH = 0, _TYPES.index("hfield"), _TYPES.index("mesh")
 _FREE, _BALL, _SLIDE = 0, 1, 2
@@ -87,8 +90,10 @@ class Track:
         mujoco.mj_comPos(model, rest)
         mujoco.mj_camlight(model, rest)
         self.model = model
-        self.kept, left = nearest(model, rest)
-        write_files(model, self.kept, self.folder / MODEL)
+        self.kept, left, files = nearest(model, rest)
+        (self.folder / MODEL).mkdir(parents=True)
+        for name, data in files.items():
+            (self.folder / MODEL / name).write_bytes(data)
         self.about = {
             "channels": channels(model),
             "camera": camera(model, rest),
@@ -189,7 +194,7 @@ def camera(model, data) -> dict | None:
 
 
 def scene_xml(model, kept) -> str:
-    """The scene with only the geoms ``kept``. Its files come from ``write_files``."""
+    """The scene with only the geoms ``kept``. Its files come from ``nearest``."""
     root = ET.Element("mujoco", model="scene")
     ET.SubElement(root, "compiler", angle="radian", autolimits="false")
     ET.SubElement(root, "option", gravity="0 0 0")
@@ -221,18 +226,6 @@ def scene_xml(model, kept) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
-def write_files(model, kept, out) -> None:
-    """Write the meshes and the pictures of the geoms ``kept``."""
-    out = Path(out)
-    out.mkdir(parents=True)
-    for m in _meshes(model, kept):
-        (out / f"mesh{m}.obj").write_text(_obj(model, m))
-    for t in _pictures(model, kept):
-        at, size = model.tex_adr[t], _size(model, t)
-        pixels = model.tex_data[at : at + np.prod(size)].reshape(size)
-        (out / f"texture{t}.png").write_bytes(_png(pixels))
-
-
 def _seen(model, g):
     material = model.geom_matid[g]
     alpha = (model.mat_rgba[material] if material >= 0 else model.geom_rgba[g])[3]
@@ -241,22 +234,34 @@ def _seen(model, g):
     )
 
 
-def nearest(model, data, budget=BUDGET) -> tuple[list[int], list[str]]:
-    """The geoms that fit into the budget, near the moving parts first, and the others.
+def nearest(model, data, budget=BUDGET) -> tuple[list[int], list[str], dict]:
+    """The geoms to keep, the names of the others, and the files of meshes and pictures.
 
-    Nothing is taken from beyond the first one that does not fit. Otherwise small parts
-    of far things would hang in the air.
+    What moves is always kept. The meshes get coarser while it needs more than half of the
+    budget, and up to ``FINE`` while there is no room for everything. The rest of the
+    budget, or at least half of it, is for the geoms that are near to what moves. Nothing
+    is taken from beyond the first one that does not fit. Otherwise small parts of far
+    things would hang in the air.
     """
     shown = [g for g in range(model.ngeom) if _seen(model, g)]
     moves = _moves(model)[model.geom_bodyid]
+    first, known = [g for g in shown if moves[g]], {}
+
+    def cost(geoms, paid=()):
+        files = {file for g in geoms for file in _files(model, g, cell, known)}
+        own = sum(200 + 7 * len(_heights(model, g)) for g in geoms)
+        return own + sum(len(known[file]) for file in files - set(paid))
+
+    for cell in CELLS:
+        used = cost(first)
+        if used <= budget / 2 and (cell >= FINE or cost(shown) <= budget):
+            break
     spots = np.concatenate(
-        [_corners(model, data, g) for g in shown if moves[g]] or [np.zeros((1, 3))]
+        [_corners(model, data, g) for g in first] or [np.zeros((1, 3))]
     )
     low, high = spots.min(0), spots.max(0)
 
     def away(g):
-        if moves[g]:
-            return 0.0
         own = _corners(model, data, g)
         gaps = [own - own.clip(low, high)]
         if model.geom_type[g] != _MESH:  # the corners of a large floor are far away
@@ -266,18 +271,19 @@ def nearest(model, data, budget=BUDGET) -> tuple[list[int], list[str]]:
             gaps.append(near - near.clip(-half, half))
         return float(min(np.linalg.norm(gap, axis=1).min() for gap in gaps))
 
-    kept, left, paid, used, edge = [], [], set(), 0, np.inf
-    for far, g in sorted((away(g), g) for g in shown):
-        needs = _needs(model, g)
-        cost = sum(size for what, size in needs.items() if what not in paid)
-        if used + cost > budget or far > edge:
+    others = [g for g in shown if not moves[g]]
+    paid = {file for g in first for file in _files(model, g, cell, known)}
+    kept, left, room, edge = first, [], max(budget - used, budget / 2), np.inf
+    for far, g in sorted((away(g), g) for g in others):
+        more = cost([g], paid)
+        if more > room or far > edge:
             edge = min(edge, far or np.inf)
             left.append(f"{_name(model.geom(g), 'geom')}, {far:.2g} m away")
             continue
         kept.append(g)
-        paid |= needs.keys()
-        used += cost
-    return sorted(kept), left
+        paid |= _files(model, g, cell, known)
+        room -= more
+    return sorted(kept), left, {name: known[name, size] for name, size in paid}
 
 
 def _corners(model, data, g):
@@ -302,18 +308,32 @@ def _box(model, g):
     return np.split(model.geom_aabb[g], 2)
 
 
-def _needs(model, g):
-    """The files that a geom needs and about how many bytes they have."""
-    needs = {("geom", g): 200}
-    if model.geom_type[g] == _HFIELD:
-        h = model.geom_dataid[g]
-        needs["hfield", h] = 7 * model.hfield_nrow[h] * model.hfield_ncol[h]
+def _files(model, g, cell, known):
+    """The names of the files that a geom needs. What is in them goes into ``known``."""
+    files = set()
     if model.geom_type[g] == _MESH:
         m = model.geom_dataid[g]
-        needs["mesh", m] = 30 * model.mesh_vertnum[m] + 40 * model.mesh_facenum[m]
+        files.add((f"mesh{m}.msh", cell))
+        if (f"mesh{m}.msh", cell) not in known:
+            known[f"mesh{m}.msh", cell] = _mesh(model, m, cell)
     if (t := _picture(model, model.geom_matid[g])) is not None:
-        needs["texture", t] = np.prod(_size(model, t)) // 2
-    return needs
+        files.add((f"texture{t}.png", cell > 0))
+        if (f"texture{t}.png", cell > 0) not in known:
+            known[f"texture{t}.png", cell > 0] = _texture(
+                model, t, WIDE if cell else None
+            )
+    return files
+
+
+def _heights(model, g):
+    """The heights of a terrain, which are numbers in the scene."""
+    if model.geom_type[g] != _HFIELD:
+        return ()
+    h = model.geom_dataid[g]
+    rows, cols = model.hfield_nrow[h], model.hfield_ncol[h]
+    heights = model.hfield_data[model.hfield_adr[h] :][: rows * cols]
+    # A file begins with the row that is farthest away.
+    return heights.reshape(rows, cols)[::-1].ravel()
 
 
 def _picture(model, material):
@@ -324,8 +344,14 @@ def _picture(model, material):
     return found[0] if found else None
 
 
-def _size(model, t):
-    return model.tex_height[t], model.tex_width[t], model.tex_nchannel[t]
+def _texture(model, t, wide=None) -> bytes:
+    """A picture as PNG. Takes every second pixel, or fewer, if it is wider than ``wide``."""
+    size = model.tex_height[t], model.tex_width[t], model.tex_nchannel[t]
+    at, step = model.tex_adr[t], 1
+    while wide and size[1] // step > wide and size[1] % (2 * step) == 0:
+        step *= 2
+    pixels = model.tex_data[at : at + np.prod(size)].reshape(size)
+    return _png(pixels[::step, ::step])
 
 
 def _materials(model, kept):
@@ -337,8 +363,8 @@ def _pictures(model, kept):
     return sorted({t for t in found if t is not None})
 
 
-def _meshes(model, kept, kind=_MESH):
-    return sorted({model.geom_dataid[g] for g in kept if model.geom_type[g] == kind})
+def _meshes(model, kept):
+    return sorted({model.geom_dataid[g] for g in kept if model.geom_type[g] == _MESH})
 
 
 def _assets(model, kept, assets):
@@ -357,17 +383,16 @@ def _assets(model, kept, assets):
         made.set("texuniform", "true" if model.mat_texuniform[m] else "false")
         if (t := _picture(model, m)) is not None:
             made.set("texture", f"texture{t}")
-    for h in _meshes(model, kept, _HFIELD):
-        rows, cols = model.hfield_nrow[h], model.hfield_ncol[h]
-        made = ET.SubElement(assets, "hfield", name=f"hfield{h}")
-        made.attrib |= {"nrow": str(rows), "ncol": str(cols)}
+    for g in (g for g in kept if model.geom_type[g] == _HFIELD):
+        h = model.geom_dataid[g]
+        made = ET.SubElement(assets, "hfield", name=f"hfield{g}")
+        made.set("nrow", str(model.hfield_nrow[h]))
+        made.set("ncol", str(model.hfield_ncol[h]))
         made.set("size", _text(model.hfield_size[h]))
-        heights = model.hfield_data[model.hfield_adr[h] :][: rows * cols]
-        # A file begins with the row that is farthest away.
-        made.set("elevation", _text(heights.reshape(rows, cols)[::-1].ravel()))
+        made.set("elevation", _text(_heights(model, g)))
     for m in _meshes(model, kept):
         ET.SubElement(
-            assets, "mesh", name=f"mesh{m}", file=f"mesh{m}.obj", inertia="shell"
+            assets, "mesh", name=f"mesh{m}", file=f"mesh{m}.msh", inertia="shell"
         )
 
 
@@ -389,8 +414,10 @@ def _geom(model, g, body):
     made.set("group", str(model.geom_group[g]))
     made.set("pos", _text(model.geom_pos[g]))
     made.set("quat", _text(model.geom_quat[g]))
-    if kind in ("mesh", "hfield"):
-        made.set(kind, f"{kind}{model.geom_dataid[g]}")
+    if kind == "mesh":
+        made.set("mesh", f"mesh{model.geom_dataid[g]}")
+    elif kind == "hfield":
+        made.set("hfield", f"hfield{g}")
     else:
         made.set("size", _text(model.geom_size[g]))
     if model.geom_matid[g] >= 0:
@@ -426,29 +453,61 @@ def _text(values):
     return " ".join(f"{v:.6g}" for v in np.atleast_1d(values))
 
 
-def _obj(model, m):
-    """A mesh as Wavefront OBJ, with its normals and its texture coordinates."""
+def _mesh(model, m, cell=0) -> bytes:
+    """A mesh in MuJoCo's own format, MSH. It takes a third of the same as Wavefront OBJ."""
 
-    def part(name, count):
+    def rows(name, count):
         at = getattr(model, f"mesh_{name}adr")[m]
         return slice(at, at + count)
 
-    faces = part("face", model.mesh_facenum[m])
-    vert = model.mesh_vert[part("vert", model.mesh_vertnum[m])]
-    norm = model.mesh_normal[part("normal", model.mesh_normalnum[m])]
-    lines = [f"v {x:.5g} {y:.5g} {z:.5g}" for x, y, z in vert]
-    lines += [f"vn {x:.3g} {y:.3g} {z:.3g}" for x, y, z in norm]
-    corners = [model.mesh_face[faces] + 1, model.mesh_facenormal[faces] + 1]
-    if model.mesh_texcoordadr[m] >= 0:
-        spots = model.mesh_texcoord[part("texcoord", model.mesh_texcoordnum[m])]
-        lines += [f"vt {u:.5g} {1 - v:.5g}" for u, v in spots]
-        corners.insert(1, model.mesh_facetexcoord[faces] + 1)
-        form = "f {}/{}/{} {}/{}/{} {}/{}/{}"
-    else:
-        form = "f {}//{} {}//{} {}//{}"
-    table = np.stack(corners, -1).reshape(len(corners[0]), -1)
-    lines += [form.format(*row) for row in table.tolist()]
-    return "\n".join(lines) + "\n"
+    faces = rows("face", model.mesh_facenum[m])
+    vert = model.mesh_vert[rows("vert", model.mesh_vertnum[m])]
+    parts = [vert, model.mesh_normal[rows("normal", model.mesh_normalnum[m])]]
+    corners = [model.mesh_face[faces], model.mesh_facenormal[faces]]
+    if textured := model.mesh_texcoordadr[m] >= 0:
+        spots = rows("texcoord", model.mesh_texcoordnum[m])
+        parts.append(model.mesh_texcoord[spots])
+        corners.append(model.mesh_facetexcoord[faces])
+    if cell:
+        parts, corners = _coarser(parts, corners, cell)
+    # In this format a point has one normal. At a sharp edge there are two points.
+    _, first, joined = np.unique(_one(corners), return_index=True, return_inverse=True)
+    used = [corner.reshape(-1)[first] for corner in corners]
+    counts = [len(first), len(first), len(first) * textured, len(corners[0])]
+    points = [part[at].astype("<f4") for part, at in zip(parts, used, strict=True)]
+    made = [np.array(counts, "<i4"), *points, joined.astype("<i4")]
+    return b"".join(part.tobytes() for part in made)
+
+
+def _coarser(parts, corners, cell):
+    """Join all points in a cube of this size, and drop the triangles that vanish."""
+    vert, norm, *spots = parts
+    low, size = vert.min(0), np.ptp(vert, axis=0).max()
+    places = ((vert - low) // min(cell, size / 8)).astype(np.int64)
+    _, joined, count = np.unique(
+        _one(places.T), return_inverse=True, return_counts=True
+    )
+    vert = np.stack([np.bincount(joined, vert[:, i]) / count for i in range(3)], 1)
+    faces = joined[corners[0]]
+    whole = np.flatnonzero((np.roll(faces, 1, axis=1) != faces).all(1))
+    _, once = np.unique(_one(np.sort(faces[whole], axis=1).T), return_index=True)
+    whole = whole[np.sort(once)]
+    if len(whole) < 4:
+        return parts, corners
+    steps = (norm * 10).round().astype(np.int64)
+    _, first, same = np.unique(
+        _one(steps.T + 16), return_index=True, return_inverse=True
+    )
+    corners = [faces, same[corners[1]], *corners[2:]]
+    return [vert, steps[first] / 10, *spots], [corner[whole] for corner in corners]
+
+
+def _one(columns):
+    """One number for each row of up to three small numbers, to find the same rows."""
+    return sum(
+        np.asarray(column, np.int64).reshape(-1) << 21 * i
+        for i, column in enumerate(columns)
+    )
 
 
 def _png(pixels):

@@ -220,11 +220,59 @@ class Playback(unittest.TestCase):
         self.assertEqual(shown.ngeom, self.model.ngeom - 2)  # without hidden and clear
         self.assertEqual(about["left_out"], [])
 
+    def export(self, model, **options):
+        """What ``nearest`` left out, and the scene that a browser gets, at rest."""
+        data = self.mj.MjData(model)
+        self.mj.mj_forward(model, data)
+        kept, left, files = playback.nearest(model, data, **options)
+        self.out.mkdir(parents=True, exist_ok=True)
+        for name, content in files.items():
+            (self.out / name).write_bytes(content)
+        (self.out / "scene.xml").write_text(playback.scene_xml(model, kept))
+        shown = self.mj.MjModel.from_xml_path(str(self.out / "scene.xml"))
+        return (
+            [name.partition(",")[0] for name in left],
+            shown,
+            sum(map(len, files.values())),
+        )
+
+    def test_a_mesh_keeps_its_look(self):
+        """Each corner has the same point, normal and place in the picture as before."""
+
+        def corners(model):
+            data = self.mj.MjData(model)
+            self.mj.mj_forward(model, data)
+            at = next(g for g in range(model.ngeom) if model.geom_type[g] == 7)
+            turn = data.geom_xmat[at].reshape(3, 3).T
+            points = model.mesh_vert[model.mesh_face] @ turn + data.geom_xpos[at]
+            normals = model.mesh_normal[model.mesh_facenormal] @ turn
+            return points, normals, model.mesh_texcoord[model.mesh_facetexcoord]
+
+        _, shown, _ = self.export(self.model)
+        for new, old in zip(corners(shown), corners(self.model), strict=True):
+            np.testing.assert_allclose(new, old, atol=1e-5)
+
+    def test_a_heavy_robot_gets_coarser_and_loses_no_part(self):
+        spec = self.mj.MjSpec()
+        for n in range(3):
+            mesh = spec.add_mesh(name=f"ball{n}")
+            mesh.make_sphere(subdivision=4)
+            mesh.scale = [0.03] * 3
+            arm = spec.worldbody.add_body(pos=[n, 0, 0])
+            arm.add_joint()
+            arm.add_geom(type=self.mj.mjtGeom.mjGEOM_MESH, meshname=f"ball{n}")
+        _, _, full = self.export(spec.compile())
+        for share in (0.5, 0.01):  # not even the coarsest fits into the last
+            left, shown, size = self.export(spec.compile(), budget=int(full * share))
+            self.assertEqual((left, shown.ngeom), ([], 3))
+            self.assertLess(size, full * 0.6)
+            far = np.linalg.norm(shown.mesh_vert, axis=1)
+            np.testing.assert_allclose(far, 0.03, atol=0.004)
+
     def test_far_things_are_left_out_when_everything_is_too_much(self):
-        self.mj.mj_forward(self.model, self.now.data)
-        kept, left = playback.nearest(self.model, self.now.data, budget=2400)
-        self.assertEqual([name.partition(",")[0] for name in left], ["wall", "lamp"])
-        self.assertIn(self.model.geom("floor").id, kept)
+        self.assertEqual(self.export(self.model)[0], [])
+        self.assertEqual(self.export(self.model, budget=1600)[0], ["wall", "lamp"])
+        self.assertEqual(self.export(self.model, budget=1800)[0], ["lamp"])
 
     def test_a_start_with_other_sizes_has_a_scene_of_its_own(self):
         track = playback.Track(self.out)
