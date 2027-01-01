@@ -1,9 +1,14 @@
 {
-  "current": "0.2.5",
+  "current": "0.3.0",
   "aliases": {
     "latest": "https://vuer-lab.dreamlake.ai"
   },
   "versions": [
+    {
+      "version": "0.3.0",
+      "url": "https://v0-3-0--dreamlake-vuer-env-docs.netlify.app",
+      "date": "2026-12-31"
+    },
     {
       "version": "0.2.5",
       "url": "https://v0-2-5--dreamlake-vuer-env-docs.netlify.app",
