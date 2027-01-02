@@ -30,7 +30,12 @@ takes the place of one that still runs.
 
 With ``wait=False`` the same call answers at once with a receipt, and the motion goes on.
 The agent reads ``WaitForEvents`` or ``GetExecution`` to learn how it ends, and may cancel it
-with ``CancelExecution``. A model needs this, because it has no asyncio. Simulated time goes on while the agent thinks (``realtime=True``), or it stands still.
+with ``CancelExecution``. A model acts during a motion this way, because it has no asyncio.
+
+Simulated time goes on while the agent thinks (``realtime=True``), or it stands still.
+
+A tool may put pictures in its answer, as ``Image(pixels)``. A model sees them, and the
+logs keep them.
 """
 
 import asyncio
@@ -48,11 +53,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 from vuer_env.spaces import Dict, JointSpace, TwistSpace
 
 from .agents import instruction, stay_action
 from .episodes import judge
 from .loading import Env, tools_file
+from .mujoco_scene import _png
 from .play import curves_of, describe, episode_steps, keep, split, step_seconds
 from .policy import policy_observation
 from .tasks.folders import load_module
@@ -71,6 +78,40 @@ class EpisodeOver(ToolError):
 
     def __init__(self):
         super().__init__("The episode is over")
+
+
+class Image:
+    """A picture in the answer of a tool, from height x width x 3 bytes.
+
+    ``png`` has the file, and ``size`` the width and the height. ``name`` stands for it
+    wherever there is only text. The trial gives one, such as ``image-3.png``.
+    """
+
+    def __init__(self, pixels):
+        pixels = np.asarray(pixels)
+        if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 3:
+            raise ValueError("An image needs height x width x 3 bytes")
+        self.png, self.size, self.name = _png(pixels), pixels.shape[1::-1], None
+
+    def __repr__(self):
+        return self.name or "image"
+
+
+def without_images(answer) -> tuple[Any, list[Image]]:
+    """An answer with the name in the place of each image, and the images."""
+    images = []
+
+    def plain(value):
+        if isinstance(value, Image):
+            images.append(value)
+            return repr(value)
+        if isinstance(value, Mapping):
+            return {key: plain(one) for key, one in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [plain(one) for one in value]
+        return value
+
+    return plain(answer), images
 
 
 @dataclass(eq=False)
@@ -130,6 +171,7 @@ class AgenticEnv:
     - ``folder``: the files of the bundle, and ``instruction``, the text of the task
     - ``await start(motion, name=..., wait=...)``: let a generator of actions move the robot,
       and wait until it is done
+    - ``await render(...)``: a picture of the scene now, if the scene can make one
     - ``emit(event_type, ...)``: tell the agent something
     - ``every_step(function)``: call it after each step, for example to emit an event
     """
@@ -151,6 +193,7 @@ class AgenticEnv:
         self.action = None  # the last command
         self._executions, self._watchers, self._waiting = {}, [], []
         self._subscriptions, self._names = {"all": Subscription()}, count(1)
+        self._pictures = count(1)
         self.fault = None  # what went wrong in the simulator or in a tool
         self.tools = SimpleNamespace()
 
@@ -183,6 +226,25 @@ class AgenticEnv:
     async def _cancel(self, execution):
         why = "The agent cancelled it"
         await self._in_thread(self._end, execution, "cancelled", why)
+
+    async def render(self, **options):
+        """What ``render(**options)`` of the scene returns: height x width x 3 bytes.
+
+        The robot does not wait for it. What the computer needs for a picture is not time
+        that the agent took.
+        """
+        scene = getattr(getattr(self._opened, "unwrapped", self._opened), "scene", None)
+        if (render := getattr(scene, "render", None)) is None:
+            raise ToolError("This environment makes no pictures")
+
+        def timed():
+            began = time.monotonic()
+            return render(**options), time.monotonic() - began
+
+        picture, took = await self._in_thread(timed)
+        if self._level is not None:
+            self._level += took
+        return picture
 
     def emit(self, event_type: str, *, source: str = "environment", **payload) -> None:
         """Tell the agent about something that happened."""
@@ -471,6 +533,8 @@ class AgenticEnv:
                 record["time_s"][0] = self.time_s
                 given.bind(**arguments)
                 record["answer"] = await tool(**arguments)
+                for image in without_images(record["answer"])[1]:
+                    image.name = image.name or f"image-{next(self._pictures)}.png"
             except (ToolError, ValueError, TypeError) as error:
                 record["error"] = str(error)
                 if self.fault is not None or isinstance(error, ToolError):
