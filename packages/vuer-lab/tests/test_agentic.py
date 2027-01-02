@@ -44,19 +44,19 @@ def setup(ctx):
 
     ctx.every_step(watch)
 
-    async def Rise(*, to: float, steps: int = 20, wait: bool = False) -> dict:
+    async def Rise(*, to: float, steps: int = 20, wait: bool = True) -> dict:
         """Move the cube to a height."""
         if not 0 <= to <= 1:
             raise ToolError("Give a height from 0 to 1")
         return await ctx.start(rise(to, steps), name="Rise", wait=wait)
 
-    async def Stuck(*, wait: bool = False) -> dict:
+    async def Stuck(*, wait: bool = True) -> dict:
         """Fails after one step."""
         return await ctx.start(stuck(), name="Stuck", wait=wait)
 
     async def Broken() -> dict:
         """Has a bug."""
-        return await ctx.start(broken(), name="Broken", wait=True)
+        return await ctx.start(broken(), name="Broken")
 
     return {"Rise": Rise, "Stuck": Stuck, "Broken": Broken}
 '''
@@ -81,7 +81,7 @@ class Agentic(Bundles):
     def test_the_sync_pattern(self):
         async def agent(tools, instruction):
             self.assertEqual(instruction, "Lift the cube.")
-            done = await tools.Rise(to=0.9, wait=True)
+            done = await tools.Rise(to=0.9)
             self.assertEqual(
                 (done["status"], done["output"]), ("succeeded", {"at": 0.9})
             )
@@ -96,7 +96,7 @@ class Agentic(Bundles):
 
     def test_the_async_pattern(self):
         async def agent(tools, instruction):
-            motion = await tools.Rise(to=0.9, steps=50)
+            motion = await tools.Rise(to=0.9, steps=50, wait=False)
             self.assertEqual(
                 (motion["status"], motion["time_s"]), ("running", [0.0, None])
             )
@@ -120,9 +120,9 @@ class Agentic(Bundles):
 
     def test_a_newer_motion_takes_the_place_of_a_running_one(self):
         async def agent(tools, instruction):
-            first = await tools.Rise(to=0.9, steps=50)
+            first = await tools.Rise(to=0.9, steps=50, wait=False)
             await tools.WaitForEvents(timeout_s=0.1)
-            await tools.Rise(to=0.2, wait=True)
+            await tools.Rise(to=0.2)
             first = await tools.GetExecution(execution_id=first["execution_id"])
             self.assertEqual(
                 (first["status"], first["reason"]), ("cancelled", "Rise took its place")
@@ -133,8 +133,8 @@ class Agentic(Bundles):
     def test_events_can_be_chosen_and_read_again(self):
         async def agent(tools, instruction):
             name = await tools.Subscribe(event_types=["SkillFailed"])
-            await tools.Rise(to=0.9, wait=True)
-            await tools.Stuck(wait=True)
+            await tools.Rise(to=0.9)
+            await tools.Stuck()
             news = await tools.WaitForEvents(subscription_id=name)
             (event,) = news["events"]
             self.assertEqual((event["source_id"], event["reason"]), ("Stuck", "stuck"))
@@ -158,10 +158,10 @@ class Agentic(Bundles):
         async def agent(tools, instruction):
             for wrong in ({"to": 2.0}, {"height": 1.0}, {}):
                 with self.assertRaises(agentic.ToolError):
-                    await tools.Rise(**wrong)
+                    await tools.Rise(**wrong, wait=False)
             with self.assertRaisesRegex(agentic.ToolError, "no execution"):
                 await tools.GetExecution(execution_id="execution-9")
-            await tools.Rise(to=0.9, wait=True)
+            await tools.Rise(to=0.9)
 
         trial = self.run_agent(agent)
         self.assertEqual(trial["verdict"], "passed")
@@ -169,18 +169,18 @@ class Agentic(Bundles):
 
     def test_the_episode_ends_while_the_agent_waits(self):
         async def agent(tools, instruction):
-            cut = await tools.Rise(to=0.9, steps=500, wait=True)
+            cut = await tools.Rise(to=0.9, steps=500)
             self.assertEqual(
                 (cut["status"], cut["reason"]), ("failed", "The episode is over")
             )
             with self.assertRaisesRegex(agentic.ToolError, "is over"):
-                await tools.Rise(to=0.9)
+                await tools.Rise(to=0.9, wait=False)
 
         self.assertEqual(self.run_agent(agent)["length"], 100)
 
     def test_an_agent_that_breaks_fails_the_trial(self):
         async def agent(tools, instruction):
-            await tools.Rise(to=0.9, wait=True)
+            await tools.Rise(to=0.9)
             raise KeyError("mug")
 
         trial = self.run_agent(agent)
@@ -203,13 +203,13 @@ class Agentic(Bundles):
 
         async def agent(tools, instruction):
             seen.append(tools)
-            await (tools.Broken() if len(seen) == 1 else tools.Rise(to=0.9, wait=True))
+            await (tools.Broken() if len(seen) == 1 else tools.Rise(to=0.9))
 
         async def harness(model, instruction, tools):
             seen.append(tools)
             if len(seen) == 3:
                 raise RuntimeError("no login")
-            await tools.Rise(to=0.9, wait=True)
+            await tools.Rise(to=0.9)
 
         starts = [{"seed": 1}, {"seed": 2}]
         for who in ({"agent": agent}, {"model": "m", "harness": harness}):
@@ -227,7 +227,7 @@ class Agentic(Bundles):
             seen.append(tools)
             if len(seen) == 1:
                 await asyncio.gather(
-                    tools.Rise(to=0.9, steps=90, wait=True), tools.Rise(to=5.0)
+                    tools.Rise(to=0.9, steps=90), tools.Rise(to=5.0, wait=False)
                 )
 
         first, second = asyncio.run(
@@ -238,10 +238,10 @@ class Agentic(Bundles):
 
     def test_what_happens_after_the_end_changes_no_verdict(self):
         async def late(tools, instruction):
-            await tools.Rise(to=0.9, steps=10, wait=True)
+            await tools.Rise(to=0.9, steps=10)
             await tools.WaitForEvents()
             await tools.WaitForEvents(timeout_s=5)
-            await tools.Rise(to=0.1)
+            await tools.Rise(to=0.1, wait=False)
 
         async def clumsy(tools, instruction):
             try:
@@ -266,7 +266,7 @@ class Agentic(Bundles):
             begun = []
             for _ in range(300):
                 try:
-                    begun.append(await tools.Rise(to=0.9, steps=90))
+                    begun.append(await tools.Rise(to=0.9, steps=90, wait=False))
                 except agentic.ToolError:
                     break
                 await asyncio.sleep(0)
@@ -281,7 +281,7 @@ class Agentic(Bundles):
     def test_calls_that_are_not_awaited_to_the_end(self):
         async def agent(tools, instruction):
             with self.assertRaises(TimeoutError):
-                await asyncio.wait_for(tools.Rise(to=0.9, wait=True), 0)
+                await asyncio.wait_for(tools.Rise(to=0.9), 0)
             slow = asyncio.create_task(tools.WaitForEvents(timeout_s=0.5))
             await asyncio.sleep(0)
             slow.cancel()
@@ -291,11 +291,52 @@ class Agentic(Bundles):
         self.assertEqual(trial["verdict"], "failed")
         self.assertIn("CancelledError", trial["error"])
         for call in trial["calls"]:
-            self.assertIn("did not wait", call["error"])
+            self.assertIn("cancelled", call["error"])
+
+    def test_plain_calls_come_one_after_another(self):
+        async def agent(tools, instruction):
+            ends = [(await tools.Rise(to=to))["time_s"] for to in (0.5, 0.2, 0.9)]
+            self.assertEqual(ends, [[0.0, 0.2], [0.2, 0.4], [0.4, 0.6]])
+
+        trial = self.run_agent(agent)
+        self.assertEqual((trial["verdict"], trial.get("error")), ("passed", None))
+
+    def test_cancelling_a_call_stops_the_robot(self):
+        async def agent(tools, instruction):
+            going = asyncio.create_task(tools.Rise(to=0.9, steps=50))
+            await tools.WaitForEvents(timeout_s=0.1)
+            going.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await going
+            done = await tools.GetExecution(execution_id="execution-1")
+            self.assertEqual(done["status"], "cancelled")
+            self.assertLess(done["time_s"][1], 0.5)
+            (event,) = (await tools.WaitForEvents())["events"]
+            self.assertEqual(event["event_type"], "SkillCancelled")
+
+        for realtime in (True, False):
+            self.assertNotIn("error", self.run_agent(agent, realtime=realtime))
+
+    def test_cancelling_a_call_that_just_begins(self):
+        async def agent(tools, instruction):
+            for _ in range(20):
+                going = asyncio.create_task(tools.Rise(to=0.9, steps=50))
+                await asyncio.sleep(0)
+                going.cancel()
+                newer = await tools.Rise(to=0.2, steps=1)
+                self.assertEqual(newer["status"], "succeeded")
+                with self.assertRaises(asyncio.CancelledError):
+                    await going
+
+        trial = self.run_agent(agent)
+        self.assertNotIn("error", trial)
+        ends = [event["event_type"] for event in trial["events"]]
+        self.assertNotIn("SkillFailed", ends)
+        self.assertEqual(ends.count("SkillCompleted"), 20)
 
     def test_two_waits_at_once(self):
         async def agent(tools, instruction):
-            await tools.Rise(to=0.4, steps=10)
+            await tools.Rise(to=0.4, steps=10, wait=False)
             both = (tools.WaitForEvents(timeout_s=0.5) for _ in range(2))
             heard = await asyncio.gather(*both)
             self.assertEqual(sorted(len(one["events"]) for one in heard), [0, 1])
@@ -315,7 +356,7 @@ class Agentic(Bundles):
             return {}
 
         async def agent(tools, instruction):
-            await tools.Rise(to=0.9, wait=True)
+            await tools.Rise(to=0.9)
 
         with self.assertRaisesRegex(RuntimeError, "no result: RuntimeError: .*early"):
             self.run_agent(agent, tools=setup)
@@ -360,7 +401,7 @@ class Agentic(Bundles):
 
     def test_time_goes_on_while_the_agent_thinks(self):
         async def agent(tools, instruction):
-            motion = await tools.Rise(to=0.9, steps=10)
+            motion = await tools.Rise(to=0.9, steps=10, wait=False)
             await asyncio.sleep(0.3)
             state = await tools.GetExecution(execution_id=motion["execution_id"])
             return state["status"]
@@ -381,8 +422,8 @@ class Agentic(Bundles):
 
         async def agent(tools, instruction):
             waits = asyncio.create_task(tools.WaitForEvents(timeout_s=0.5))
-            await tools.Rise(to=0.9, steps=10, wait=True)
-            second = await tools.Rise(to=0.2, steps=10, wait=True)
+            await tools.Rise(to=0.9, steps=10)
+            second = await tools.Rise(to=0.2, steps=10)
             await waits
             return second["time_s"][0]
 
@@ -444,7 +485,7 @@ class Agentic(Bundles):
     def test_a_wait_takes_as_long_as_for_the_robot(self):
         async def agent(tools, instruction):
             began = time.monotonic()
-            await tools.Rise(to=0.9, steps=40, wait=True)
+            await tools.Rise(to=0.9, steps=40)
             return time.monotonic() - began
 
         self.assertGreater(self.run_agent(agent, realtime=True)["agent"], 0.35)
@@ -458,7 +499,7 @@ class Agentic(Bundles):
             at_work += 1
             most = max(most, at_work)
             await asyncio.sleep(0.05)
-            await tools.Rise(to=0.9, wait=True)
+            await tools.Rise(to=0.9)
             at_work -= 1
 
         starts = [{"seed": seed} for seed in range(5)]
@@ -484,7 +525,7 @@ class Agentic(Bundles):
                 return len(self._notes)
 
         async def harness(model, instruction, tools):
-            await tools.Rise(to=0.9, wait=True)
+            await tools.Rise(to=0.9)
             return {"model": model, "notes": await tools.TakeNote(text="up")}
 
         trial = asyncio.run(

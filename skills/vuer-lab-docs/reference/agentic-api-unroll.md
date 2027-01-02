@@ -2,7 +2,7 @@
 
 # unroll and agentic.unroll
 
-This API needs `vuer-lab` 0.5.0. Versions 0.3.0 and 0.4.0 have a different `vuer_lab.unroll`, which takes a bundle folder. The examples use version 19 of Coffee Pick.
+This page needs `vuer-lab` 0.6.0 and version 21 of Coffee Pick. In versions 19 and 20 of Coffee Pick, a tool returns before the robot is done, unless you pass `wait=True`.
 
 `unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
 
@@ -11,7 +11,7 @@ This API needs `vuer-lab` 0.5.0. Versions 0.3.0 and 0.4.0 have a different `vuer
 You need the command `dl` with a login, and the packages that the bundle lists:
 
 ```sh
-dl bundle pull fortyfive/coffee-pick@19 -o coffee
+dl bundle pull fortyfive/coffee-pick@21 -o coffee
 uv venv --python 3.12
 uv pip install -r coffee/requirements.txt "vuer-lab[agentic]"
 ```
@@ -25,8 +25,8 @@ The policy gets one observation and gives one action, at every step.
 ```python
 from vuer_lab import Env, Policy, evaluate, unroll
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 
 # one trial
 trial = unroll(env, policy, {"mug_offset": 0.12})
@@ -44,31 +44,31 @@ for trial in evaluate(env, policy, starts):
 
 An agent gets the task as text and calls a tool when it wants to. It is an async function. So are `agentic.unroll` and `agentic.evaluate`.
 
-### Wait for each action
+### Start simple
 
-With `wait=True`, a tool answers when the robot is done.
+`await` a tool, and it returns when the robot is done. This runs on your own computer.
 
 ```python
 import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
 
 
 async def serve(tools, instruction):
     for skill in ("milk", "sugar", "stir"):
-        await tools.RunSkill(skill_id=skill, wait=True)
+        await tools.RunSkill(skill_id=skill)
 
     seen = await tools.Observe()
     if seen["things"]["mug"]["xyz"][0] > 0.60:
-        await tools.RunSkill(skill_id="withdraw", wait=True)
+        await tools.RunSkill(skill_id="withdraw")
         return
 
     # The mug is in the way. Go up instead.
     x, y, z = seen["tool_xyz"]
-    await tools.MoveArm(target_xyz=[x - 0.03, y, z + 0.04], wait=True)
-    await tools.MoveArm(target_xyz=[x - 0.03, y, 0.40], wait=True)
+    await tools.MoveArm(target_xyz=[x - 0.03, y, z + 0.04])
+    await tools.MoveArm(target_xyz=[x - 0.03, y, 0.40])
 
 
 trial = asyncio.run(agentic.unroll(env, agent=serve, start={"mug_offset": 0.0}))
@@ -77,28 +77,61 @@ print(trial["verdict"], len(trial["calls"]))
 
 ### Act while the robot moves
 
-Without `wait`, the tool answers at once with an `execution_id`, and the robot goes on. The agent waits for events, and can change its mind.
+Use plain asyncio. Put the call in a task, and look while the robot moves. If you cancel the task, the robot stops.
 
 ```python
 import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+
+
+async def careful(tools, instruction):
+    for skill in ("milk", "sugar", "stir"):
+        await tools.RunSkill(skill_id=skill)
+
+    leaving = asyncio.create_task(tools.RunSkill(skill_id="withdraw"))
+    while not leaving.done():
+        seen = await tools.Observe()
+        if seen["things"]["mug"]["lean_deg"] > 1:  # the hand touched it
+            leaving.cancel()
+            x, y, _ = seen["tool_xyz"]
+            await tools.MoveArm(target_xyz=[x, y, 0.40])
+        await asyncio.sleep(0.1)
+
+
+trial = asyncio.run(agentic.unroll(env, agent=careful, start={"mug_offset": 0.0}))
+print(trial["verdict"], len(trial["calls"]))
+```
+
+- A newer motion takes the place of one that is still running.
+- Simulated time goes on while the agent thinks or sleeps. Pass `realtime=False` to let it stand still, for example to compare agents without their speed. Then `asyncio.sleep` is no time for the robot, so wait for events instead.
+
+### Wait for events
+
+Events tell the agent what happens, so it does not have to look again and again. With `wait=False`, a tool returns at once with an `execution_id`, and the robot goes on. This is also how a model acts while the robot moves, because it has no asyncio.
+
+```python
+import asyncio
+
+from vuer_lab import Env, agentic
+
+env = Env.load("fortyfive/coffee-pick@21")
 
 
 async def watch(tools, instruction):
     for skill in ("milk", "sugar", "stir"):
-        await tools.RunSkill(skill_id=skill, wait=True)
+        await tools.RunSkill(skill_id=skill)
 
     news = await tools.Subscribe(source_ids=["mug", "withdraw"])
-    motion = await tools.RunSkill(skill_id="withdraw")
+    motion = await tools.RunSkill(skill_id="withdraw", wait=False)
     heard = await tools.WaitForEvents(subscription_id=news)
 
     if heard["events"][0]["source_id"] == "mug":  # the hand touched it
         await tools.CancelExecution(execution_id=motion["execution_id"])
         x, y, _ = (await tools.Observe())["tool_xyz"]
-        await tools.MoveArm(target_xyz=[x, y, 0.40], wait=True)
+        await tools.MoveArm(target_xyz=[x, y, 0.40])
 
 
 starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
@@ -109,9 +142,6 @@ for trial in trials:
     print(trial["start"], trial["verdict"], len(trial["calls"]))
 ```
 
-- A newer motion takes the place of one that is still running.
-- Simulated time goes on while the agent thinks. Pass `realtime=False` to let it stand still, for example to compare agents without their speed.
-
 ### With a model and a harness
 
 A harness is the program that runs a model in a tool-calling loop. Install `vuer-lab[agentic]` and log in to Claude Code first.
@@ -121,7 +151,7 @@ import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
 trial = asyncio.run(
     agentic.unroll(
         env,
@@ -152,7 +182,7 @@ def setup(ctx):
         for _ in range(round(seconds / ctx.step_s)):
             yield ctx.action
 
-    async def Hold(*, seconds: float, wait: bool = False) -> dict:
+    async def Hold(*, seconds: float, wait: bool = True) -> dict:
         """Keep the last command for some seconds."""
         if ctx.action is None:
             raise ToolError("Nothing has moved yet")
@@ -197,8 +227,8 @@ All four functions take `on`, a run config or a YAML file with one. Each start b
 from dreamlake.lakeshore import RunConfig
 from vuer_lab import Env, Policy, evaluate
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
 
 large = RunConfig(
@@ -220,8 +250,8 @@ All four functions take `log`, the run of an open experiment. Without it, nothin
 from dreamlake import Experiment
 from vuer_lab import Env, Policy, unroll
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 with Experiment("my-team/my-project/first-try", dash_url=True).run as run:
     unroll(env, policy, {"mug_offset": 0.12}, log=run)
 ```
