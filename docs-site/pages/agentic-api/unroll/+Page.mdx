@@ -9,9 +9,21 @@ description: "Run one trial or many starts, with a policy or with an agent, here
 
 # unroll and agentic.unroll
 
-This API needs `vuer-lab` 0.5.0. Versions 0.3.0 and 0.4.0 have a different `vuer_lab.unroll`, which takes a bundle folder. The examples need version 19 of Coffee Pick, which is not published yet.
+This API needs `vuer-lab` 0.5.0. Versions 0.3.0 and 0.4.0 have a different `vuer_lab.unroll`, which takes a bundle folder. The examples use version 19 of Coffee Pick.
 
 `unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
+
+## Install
+
+You need the command `dl` with a login, and the packages that the bundle lists:
+
+```sh
+dl bundle pull fortyfive/coffee-pick@19 -o coffee
+uv venv --python 3.12
+uv pip install -r coffee/requirements.txt "vuer-lab[agentic]"
+```
+
+If a package is missing later, the error names it and the file that lists it.
 
 ## With a policy
 
