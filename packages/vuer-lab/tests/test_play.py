@@ -242,7 +242,10 @@ class Recorded(Bundles):
             main([*words, "nop"])
 
 
-@unittest.skipUnless(find_spec("dreamlake"), "install vuer-lab[hosted]")
+@unittest.skipUnless(
+    find_spec("dreamlake") and find_spec("dreamlake.lakeshore"),
+    "install vuer-lab[hosted]",
+)
 class Compute(Bundles):
     def test_a_trial_goes_to_the_machine_and_back(self):
         """Everything but the machine: the function runs here, on the archives."""

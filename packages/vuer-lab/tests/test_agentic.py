@@ -1,6 +1,7 @@
 """An agent in an environment: tools, motions, events, time and the verdict."""
 
 import asyncio
+import signal
 import time
 import unittest
 from importlib.util import find_spec
@@ -372,6 +373,34 @@ class Served(unittest.TestCase):
         self.assertIn("running", good.content[0].text)
         self.assertTrue(bad.isError)
         self.assertIn("Give three numbers", bad.content[0].text)
+
+    def test_one_server_ends_and_another_goes_on(self):
+        """Trials that run at the same time have a server each, and end one by one."""
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        from vuer_lab.harnesses import served
+
+        async def Wait(*, seconds: float) -> str:
+            await asyncio.sleep(seconds)
+            return "done"
+
+        async def ask(seconds):
+            async with (
+                served(SimpleNamespace(Wait=Wait)) as url,
+                streamablehttp_client(url) as (reads, writes, _),
+                ClientSession(reads, writes) as session,
+            ):
+                await session.initialize()
+                answer = await session.call_tool("Wait", {"seconds": seconds})
+                return answer.content[0].text
+
+        async def both():
+            return await asyncio.wait_for(asyncio.gather(ask(0.1), ask(2.0)), 8)
+
+        before = signal.getsignal(signal.SIGINT)
+        self.assertEqual(asyncio.run(both()), ["done", "done"])
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
 
     def test_claude_code_must_be_there(self):
         from vuer_lab import harnesses

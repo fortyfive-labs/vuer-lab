@@ -83,12 +83,23 @@ async def served(tools):
         raise RuntimeError(
             "Install vuer-lab[agentic] to give tools to a harness"
         ) from error
+
+    class Server(uvicorn.Server):
+        """Leaves Ctrl-C to the program around it. With handlers of its own, one server
+        that ends would also end the answers of all others in this process."""
+
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
     server = FastMCP("robot", log_level="WARNING")
     for name, tool in vars(tools).items():
         server.add_tool(tool, name=name)
     with socket.create_server(("127.0.0.1", 0)) as door:
         app = server.streamable_http_app()
-        web = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        web = Server(
+            uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2)
+        )
         serving = asyncio.create_task(web.serve(sockets=[door]))
         try:
             while not web.started:
