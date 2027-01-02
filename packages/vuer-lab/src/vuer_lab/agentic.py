@@ -31,9 +31,11 @@ over. Simulated time goes on while the agent thinks (``realtime=True``), or it s
 """
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +61,13 @@ RUNNING = "running"
 
 class ToolError(Exception):
     """A tool cannot do what it was asked, or a motion cannot go on. The agent reads why."""
+
+
+class EpisodeOver(ToolError):
+    """The robot does not move any more. The verdict is known, so this fails nobody."""
+
+    def __init__(self):
+        super().__init__("The episode is over")
 
 
 @dataclass(eq=False)
@@ -127,7 +136,7 @@ class AgenticEnv:
         self._opened, self.folder = opened, folder and Path(folder)
         self._realtime, self._max_calls = realtime, max_calls
         self._thread = thread or ThreadPoolExecutor(1, thread_name_prefix="simulation")
-        self._limit, self._steps = episode_steps(opened), 0
+        self._limit, self.steps = episode_steps(opened), 0
         if (step_s := step_seconds(opened)) is None:
             raise ValueError("An agent needs an environment that says its rate_hz")
         self.step_s = step_s
@@ -146,7 +155,7 @@ class AgenticEnv:
     @property
     def time_s(self) -> float:
         """Simulated time since the reset."""
-        return round(self._steps * self.step_s, 6)
+        return round(self.steps * self.step_s, 6)
 
     async def start(self, motion, *, name: str, wait: bool = False) -> dict:
         """Let a motion have the robot, and return its receipt: at once, or when it is over.
@@ -155,8 +164,6 @@ class AgenticEnv:
         ``observation`` in between. What it returns is the ``output``. It raises
         ``ToolError`` if it cannot go on. A motion that is still running is replaced.
         """
-        if self.over:
-            raise ToolError("The episode is over")
         execution = await self._in_thread(self._begin, motion, name)
         if wait:
             await self._until(lambda: execution.status != RUNNING)
@@ -194,12 +201,17 @@ class AgenticEnv:
         if (wanted := self._subscriptions.get(subscription_id)) is None:
             raise ToolError(f"There is no subscription {subscription_id!r}")
         if after_event_id is not None:
+            if not 0 <= int(after_event_id) <= len(self.events):
+                raise ToolError(f"There is no event {after_event_id!r}")
             wanted.at = int(after_event_id)
         end, found = self.time_s + timeout_s, []
-        await self._until(lambda: wanted.unread(self.events) or self.time_s >= end)
-        while len(found) < max(1, max_events) and wanted.unread(self.events):
-            found.append(self.events[wanted.at])
-            wanted.at += 1
+        while not found:  # another wait for the same subscription may be faster
+            await self._until(lambda: wanted.unread(self.events) or self.time_s >= end)
+            while len(found) < max(1, max_events) and wanted.unread(self.events):
+                found.append(self.events[wanted.at])
+                wanted.at += 1
+            if self.over or self.time_s >= end:
+                break
         return {"events": found, "last_event_id": str(wanted.at), "time_s": self.time_s}
 
     async def Subscribe(
@@ -259,18 +271,38 @@ class AgenticEnv:
         )
 
     async def finish(self, error: str | None = None) -> dict:
-        """Let the episode come to its end, and return its verdict."""
+        """Let the episode come to its end, and return its verdict. ``error`` is why the
+        agent could not go on. It fails an episode that is not over yet."""
+        settled = self.over
         if error is None:
             self._realtime = False  # nobody is thinking any more
             await self._until(lambda: False)
-        info = self._info if self.over else None
-        result = await self._in_thread(judge, self._opened, info, error)
-        return result | {"length": self._steps}
+        await self.leave()
+        why = None if settled else error
+        result = await self._in_thread(judge, self._opened, self._info, why)
+        if error is not None:
+            result["error"] = error
+        return result | {"length": self.steps}
+
+    async def leave(self):
+        """Nobody moves the robot from now on. A call that still waits gets its answer."""
+        self.over = True
+        for _, future in self._waiting:
+            if not future.done():
+                future.set_result(None)
+        self._waiting.clear()
+        if self._pump is not None:
+            await asyncio.wait([self._pump])
 
     async def _in_thread(self, function, *args):
         # A simulator belongs to the thread that made it, and the agent must not wait for it.
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._thread, function, *args)
+        def work():
+            try:
+                return function(*args)
+            except StopIteration as error:  # asyncio would lose it
+                raise RuntimeError(f"{function.__name__} ended early") from error
+
+        return await asyncio.get_running_loop().run_in_executor(self._thread, work)
 
     def _reset(self, seed, options):
         options = {} if options is None else {"options": options}
@@ -286,6 +318,8 @@ class AgenticEnv:
     # The robot. All of this runs in the thread of the simulator.
 
     def _begin(self, motion, name):
+        if self.over:
+            raise EpisodeOver
         if self._moving is not None:
             self._end(self._moving, "cancelled", f"{name} took its place")
         number = f"execution-{len(self._executions) + 1}"
@@ -332,10 +366,12 @@ class AgenticEnv:
             self.action = stay_action(self._opened)
         else:
             self.action = hold(self.action_space, self.action)
-        observation, _, ended, cut, self._info = self._opened.step(self.action)
-        self._steps += 1
+        observation, _, ended, cut, info = self._opened.step(self.action)
+        self.steps += 1
         self._see(observation)
-        self.over = bool(ended or cut) or self._steps >= self._limit
+        if ended or cut:
+            self._info = info
+        self.over = bool(ended or cut) or self.steps >= self._limit
         for function in self._watchers:
             function()
         if self._moving is not None:
@@ -375,7 +411,7 @@ class AgenticEnv:
             while self._waiting:
                 most = SLICE
                 if self._realtime:
-                    most = min(SLICE, self._due() - self._steps)
+                    most = min(SLICE, self._due() - self.steps)
                 if most < 1:
                     await asyncio.sleep(self.step_s)
                 else:
@@ -392,7 +428,7 @@ class AgenticEnv:
             self._waiting.clear()
         finally:
             self._pump = None
-            self._level = time.monotonic() - self._steps * self.step_s
+            self._level = time.monotonic() - self.steps * self.step_s
 
     def _due(self) -> int:
         """How many steps the robot's clock has gone, which runs while the agent thinks."""
@@ -400,12 +436,12 @@ class AgenticEnv:
 
     async def _catch_up(self):
         """Simulate the time that the agent took to think."""
-        if not self._realtime:
+        if not self._realtime or self._pump is not None:  # the clock is running
             return
         if self._level is None:  # the clock starts with the first call
             self._level = time.monotonic()
         due = self._due()
-        await self._until(lambda: self._steps >= due)
+        await self._until(lambda: self.steps >= due)
 
     def _recorded(self, name, tool):
         """The same tool. Each call is written down, with what it answered and when."""
@@ -417,21 +453,28 @@ class AgenticEnv:
                 raise ToolError(f"This trial allows {self._max_calls} calls")
             record = {"tool": name, "arguments": arguments, "time_s": [None, None]}
             self.calls.append(record)
-            await self._catch_up()
-            record["time_s"][0] = self.time_s
             try:
+                await self._catch_up()
+                record["time_s"][0] = self.time_s
                 given.bind(**arguments)
                 record["answer"] = await tool(**arguments)
             except (ToolError, ValueError, TypeError) as error:
                 record["error"] = str(error)
-                if self.fault is not None:
+                if self.fault is not None or isinstance(error, ToolError):
                     raise
-                raise ToolError(str(error)) from error
+                raise ToolError(str(error)) from error  # wrong arguments
+            except asyncio.CancelledError:
+                record["error"] = "The agent did not wait for the answer"
+                raise
             except Exception as error:
                 record["error"], self.fault = str(error), error
                 raise
             finally:
-                record["time_s"][1] = self.time_s
+                began, _ = record["time_s"]
+                record["time_s"] = [
+                    self.time_s if began is None else began,
+                    self.time_s,
+                ]
             return record["answer"]
 
         call.__name__, call.__signature__ = name, given
@@ -496,7 +539,7 @@ class _Who:
                 )
 
     async def act(self, tools, text) -> tuple[Any, str | None]:
-        """What it said, and why it failed. A harness that cannot run is no result."""
+        """What it said, and why it failed. Raises if a harness cannot run."""
         if self.agent is None:
             from .harnesses import HARNESSES
 
@@ -504,8 +547,18 @@ class _Who:
             return await harness(self.model, text, tools), None
         try:
             return await self.agent(tools, text), None
+        except EpisodeOver:
+            return None, None
+        except asyncio.CancelledError as error:
+            if asyncio.current_task().cancelling():  # it is meant for all of us
+                raise
+            return None, _said(error)
         except Exception as error:
-            return None, f"{type(error).__name__}: {error}"
+            return None, _said(error)
+
+
+def _said(error) -> str:
+    return f"{type(error).__name__}: {error}"
 
 
 async def unroll(
@@ -531,6 +584,8 @@ async def unroll(
     """
     who = _Who(agent, model, harness, _several(tools))
     ((trial, curves),) = await _trials(env, who, [start], on, realtime, max_calls, 1)
+    if trial["verdict"] == "unknown" and "error" in trial:
+        raise RuntimeError(f"The trial broke and has no result: {trial['error']}")
     if log is not None:
         from .dash import log_trial
 
@@ -555,8 +610,12 @@ async def evaluate(
 ) -> list[dict]:
     """Run one trial for each start, ``at_once`` of them at the same time.
 
+    A trial whose harness, tool or simulator broke has the verdict ``unknown`` and an
+    ``error``, and the others go on. ``unroll`` raises instead.
+
     With ``on``, each start is a run of its own instead, and the compute decides how many go
     on at the same time.
+
     The rest is as in ``unroll`` here, and ``log`` and ``dash`` as in ``vuer_lab.evaluate``.
     """
     starts = list(starts)
@@ -594,23 +653,22 @@ async def trials(env: Env, who, starts, realtime, max_calls, at_once) -> list[tu
     done, left = [None] * len(starts), deque(enumerate(starts))
 
     async def work():
-        # Each worker has a simulator and a thread for it.
+        # Each worker has a thread, and a simulator that belongs to it.
         with ThreadPoolExecutor(1, thread_name_prefix="simulation") as thread:
-            loop = asyncio.get_running_loop()
-            opened = await loop.run_in_executor(thread, env.open)
-            try:
-                while left:
-                    index, start = left.popleft()
-                    episode = AgenticEnv(
-                        opened,
-                        env.folder,
-                        realtime=realtime,
-                        max_calls=max_calls,
-                        thread=thread,
-                    )
-                    done[index] = await _trial(env, episode, who, setups, start)
-            finally:
-                await loop.run_in_executor(thread, opened.close)
+            while left:
+                async with _opened(env, thread) as opened:
+                    while left:
+                        index, start = left.popleft()
+                        episode = AgenticEnv(
+                            opened,
+                            env.folder,
+                            realtime=realtime,
+                            max_calls=max_calls,
+                            thread=thread,
+                        )
+                        done[index] = await _trial(env, episode, who, setups, start)
+                        if episode.fault is not None:
+                            break  # the next one gets a new simulator
 
     workers = [asyncio.create_task(work()) for _ in range(min(at_once, len(starts)))]
     try:
@@ -622,12 +680,45 @@ async def trials(env: Env, who, starts, realtime, max_calls, at_once) -> list[tu
     return done
 
 
+@contextlib.asynccontextmanager
+async def _opened(env, thread):
+    opening = thread.submit(env.open)
+
+    def close():
+        if opening.exception() is None:
+            opening.result().close()
+
+    try:
+        yield await asyncio.wrap_future(opening)
+    finally:
+        # Also if nobody waited until it was open.
+        if not opening.cancelled():
+            await asyncio.wrap_future(thread.submit(close))
+
+
 async def _trial(env, episode, who, setups, start):
+    """One trial and its curves. If a harness, a tool or the simulator broke, the trial has
+    no result: the verdict is unknown, and ``error`` says why."""
     seed, options = split(env, start)
-    await episode.reset(seed, options, setups)
-    said, error = await who.act(episode.tools, episode.instruction)
-    if episode.fault is not None:  # of the simulator or of a tool, not of the agent
-        raise RuntimeError(f"The trial from {start} broke") from episode.fault
-    result = describe(episode._opened, await episode.finish(error))
-    trial = {"start": start, **result, "calls": episode.calls, "events": episode.events}
-    return trial | ({} if said is None else {"agent": said}), curves_of(episode._opened)
+    try:
+        await episode.reset(seed, options, setups)
+        said = None
+        try:
+            said, error = await who.act(episode.tools, episode.instruction)
+            if episode.fault is not None:
+                raise episode.fault
+            result = await episode.finish(error)
+        except Exception as broken:
+            result = {"success": None, "length": episode.steps, "error": _where(broken)}
+        trial = {"start": start, **describe(episode._opened, result)}
+        trial |= {"calls": episode.calls, "events": episode.events}
+        trial |= {} if said is None else {"agent": said}
+        return trial, curves_of(episode._opened)
+    finally:
+        await episode.leave()
+
+
+def _where(error) -> str:
+    """The error, and the line that raised it, for whoever wrote the tool."""
+    at = traceback.extract_tb(error.__traceback__)[-1]
+    return f"{_said(error)} ({Path(at.filename).name}, line {at.lineno})"

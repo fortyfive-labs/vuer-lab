@@ -52,7 +52,7 @@ def unroll(
     ``dreamlake.lakeshore.RunConfig`` or a YAML file with one. Without it, the trial runs
     here. ``log`` is the ``run`` of an open ``dreamlake.Experiment``, which gets the curves
     and the verdict. ``record`` is a new folder for a recording of the motion, in which
-    ``robot`` names the robot.
+    ``robot`` names the robot. It has none if the policy broke before its first action.
     """
     robot = robot if record is not None else None
     if record is not None and Path(record).exists():
@@ -133,7 +133,7 @@ def trials(env: Env, policy: Policy, starts, robot: str | None = None) -> list[t
             )
             trial = {"start": start, **describe(opened, result)}
             recording = None
-            if robot is not None:
+            if robot is not None and runs_in.last is not None:
                 recording = runs_in.finish()
                 recording.metadata.update(_describe_recording(env, opened, acts, seed))
             done.append((trial, curves_of(opened), recording))

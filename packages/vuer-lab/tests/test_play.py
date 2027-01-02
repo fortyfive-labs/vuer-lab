@@ -124,10 +124,40 @@ class Loading(Bundles):
             "requirements.txt", "vuer-lab==0.0.1\nno-such-package==2.0  # a renderer\n"
         )
         env = Env.load(self.root, task="cube-lift")
-        with self.assertRaisesRegex(
-            RuntimeError, r"no-such-package 2.0 \(here: not installed"
-        ):
+        said = r"needs no-such-package==2.0 \(here: not installed\)\. Install"
+        with self.assertRaisesRegex(ValueError, said):
             env.open()
+
+    def test_lines_of_a_requirements_file(self):
+        place = "git+https://example.com/a@abc#subdirectory=packages/a"
+        self.write(
+            "requirements.txt",
+            "# what it needs\n"
+            "vuer_lab>=0.4,<0.5\nvuer-env @ git+https://example.com/e\n"
+            f"--prefer-binary\na @ {place}  # a comment\n"
+            "numpy!=0.1  # any\nno-such==1; python_version < '3'\n",
+        )
+        needs = loading.requirements(self.root)
+        self.assertEqual(
+            list(needs),
+            [
+                "--prefer-binary",
+                f"a @ {place}",
+                "numpy!=0.1",
+                "no-such==1; python_version < '3'",
+            ],
+        )
+        self.assertEqual(loading.missing(needs), [f"a @ {place} (here: not installed)"])
+
+    def test_a_bundle_behind_a_link_has_its_tools(self):
+        self.write("envs/bench/tools.py", "")
+        link = Path(self.enterContext(tempfile.TemporaryDirectory())) / "link"
+        link.symlink_to(self.root)
+        env = Env.load(self.root, task="cube-lift")
+        env.folder = link
+        self.assertTrue(
+            loading.tools_file(env).samefile(self.root / "envs/bench/tools.py")
+        )
 
     def test_an_input_stays_in_the_bundle(self):
         self.entries["lift"]["inputs"] = {"code": "../"}
@@ -238,8 +268,17 @@ class Recorded(Bundles):
         trial = json.loads(said.getvalue())
         self.assertEqual((trial["verdict"], trial["start"]), ("failed", {"seed": 4}))
         self.assertTrue((self.to / "new").is_dir())
+        self.assertEqual(
+            (trial["success"], trial["directory"]), (False, str(self.to / "new"))
+        )
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             main([*words, "nop"])
+        said = io.StringIO()
+        broken = self.write("broken", "raise RuntimeError('no weights')\n")
+        words[3] = "cube_lift"  # its ID, and a file without .py
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+            main([*words, str(broken), "--output", str(self.to / "none")])
+        self.assertIn("no weights", said.getvalue())
 
 
 @unittest.skipUnless(
@@ -296,9 +335,10 @@ class Compute(Bundles):
         self.assertEqual(len(kept), 2)  # the bundle and the policy, each of them once
         config = seen["config"]
         self.assertEqual((config.compute, config.root), ("team/gpus", True))
-        self.assertIn("'numpy==2.0.0'", config.run_setup[0])
+        self.assertIn(" numpy==2.0.0 ", config.run_setup[0])
         self.assertNotIn("0.1.0", config.run_setup[0])
-        self.assertEqual(config.run_setup[1], "echo ready")
+        self.assertIn("uv pip install", config.run_setup[1])
+        self.assertEqual(config.run_setup[2], "echo ready")
 
 
 class Logged(unittest.TestCase):

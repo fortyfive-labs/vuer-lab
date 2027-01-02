@@ -207,7 +207,7 @@ with Experiment("my-team/my-project/first-try").run as run:
 
 | Key | What it is |
 | --- | --- |
-| `verdict` | `passed`, `failed` or `unknown`, by the same rule for policies and agents |
+| `verdict` | `passed` or `failed`, by the same rule for policies and agents, or `unknown` |
 | `reason` | why it failed |
 | `start`, `length`, `time_s` | the start, the steps and the simulated seconds |
 | `results` | the numbers that the score wrote |
@@ -216,8 +216,10 @@ with Experiment("my-team/my-project/first-try").run as run:
 | `events` | agents only: everything that was reported |
 | `agent` | agents only: what the agent or the harness returned |
 
+If a harness, a tool or the simulator breaks, the trial has no result. `agentic.unroll` raises an error then. In `agentic.evaluate` the verdict of that trial is `unknown`, and the others go on.
+
 ## Limits
 
 - An agent and its tools run in the same process as the score, so run only agents you trust. For a policy you do not trust, use [`dl bundle run`](https://cli.dreamlake.ai/bundles/evaluate).
 - Tools answer with text and numbers, not with images.
-- `harness="claude-code"` needs the command `claude` on the machine that runs the trial.
+- `harness="claude-code"` needs the command `claude` and its login on the machine that runs the trial, so with `on=` that machine has to have both.

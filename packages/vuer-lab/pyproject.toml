@@ -14,6 +14,7 @@ dependencies = [
     "vuer-env>=0.1.6,<0.2",
     "params-proto>=3.3,<4",
     "numpy>=1.26,<3",
+    "packaging>=23",
 ]
 
 [project.urls]

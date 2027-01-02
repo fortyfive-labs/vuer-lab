@@ -320,6 +320,7 @@ def positive(value):
 
 def unroll_a_policy(args):
     """Record one episode of a policy, and print how it went."""
+    from .bundles import task_name
     from .loading import Env, Policy
     from .play import destination, unroll, upload
 
@@ -334,7 +335,11 @@ def unroll_a_policy(args):
     folder = (
         args.output or Path(tempfile.mkdtemp(prefix="unroll-", dir=".")) / "episode"
     )
-    env, policy = Env.load(Path(args.bundle), args.task), Policy.load(args.policy)
+    env = Env.load(Path(args.bundle), task_name(args.bundle, args.task))
+    if Path(args.policy).is_file():  # whatever its name ends with
+        policy = Policy(args.policy, Path(args.policy).resolve())
+    else:
+        policy = Policy.load(args.policy)
     start = {"seed": args.seed}
     trial = unroll(env, policy, start, record=folder, robot=args.robot)
     if "error" in trial:
@@ -342,7 +347,8 @@ def unroll_a_policy(args):
     if args.target:
         upload(folder, args.target, args.namespace)
         trial["target"] = args.target
-    print(json.dumps(trial))
+    success = {"passed": True, "failed": False}.get(trial["verdict"])
+    print(json.dumps(trial | {"success": success, "directory": str(folder)}))
 
 
 def main(argv=None):

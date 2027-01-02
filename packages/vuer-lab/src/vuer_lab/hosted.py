@@ -13,6 +13,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import re
 import secrets
 import sys
 import tarfile
@@ -32,7 +33,7 @@ from .bundles import _read_bundle, task_folder
 from .cli import _input, seed_list
 from .config import draw_seeds
 from .hosted_shard import RESULT, SCENE, scene_files, score
-from .loading import OURS, PIN, requirements
+from .loading import OURS, requirements
 from .pages import between, percent
 from .plans import NAME, make_plan, merge_shards
 from .playback import FOLDER, MODEL
@@ -48,7 +49,7 @@ SHARDS, SIZE = 20, 5  # at most so many shards, and at least so many starts in e
 MOST = 1000  # starts of one evaluation
 TRIES, ATTEMPTS = 3, 100  # of a shard: while somebody waits for it, and in all
 SAVED_S = 600  # a run has to save its files in this time
-# For bundles from before they listed their packages in requirements.txt.
+# For a bundle that does not say which MuJoCo it needs.
 UNLISTED = {"mujoco": "4.2.0"}
 LEFT_OUT = SKIPPED - {".dreamlake"}
 RESOURCES, TIMEOUT_S = {"cpu": 4, "memory": "8GiB"}, 3600
@@ -327,20 +328,17 @@ def start(
 
 
 def _packages(bundle) -> dict[str, str]:
-    """What the container must have beside Vuer Lab: the versions that the bundle lists."""
-    lines = requirements(bundle)
-    pins = {line: PIN.fullmatch(line) for line in lines}
-    pins = {
-        line: pin for line, pin in pins.items() if not pin or pin[1].lower() not in OURS
-    }
-    if loose := [line for line, pin in pins.items() if not pin or pin[2]]:
-        raise ValueError(
-            f"requirements.txt of the bundle must pin every package as NAME==VERSION, "
-            f"and it has {', '.join(loose)}"
-        )
-    if not lines:
-        return UNLISTED
-    return {pin[1]: pin[3] for pin in pins.values()}
+    """What the container must have beside Vuer Lab: the versions that the bundle pins."""
+    pins = {}
+    for line, need in requirements(bundle).items():
+        exact = re.fullmatch(r"==([^*,]+)", str(need.specifier)) if need else None
+        if exact and not (need.extras or need.marker):
+            pins[need.name] = exact[1]
+        else:
+            said = f"requirements.txt: {line} is no NAME==VERSION, so it is left out"
+            print(said, file=sys.stderr)
+    own = any(name.lower().startswith("mujoco") for name in pins)
+    return pins if own else UNLISTED | pins
 
 
 def _same(lake, found, plan, config):

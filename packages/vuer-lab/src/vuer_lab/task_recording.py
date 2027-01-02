@@ -94,8 +94,6 @@ class Measured:
         return self.env.step(action)
 
     def finish(self):
-        if self.last is None:
-            raise ValueError("There is nothing to record: the policy gave no action")
         self.capture(self.last)
         demo = self.writer.recording()
         demo.metadata.update(

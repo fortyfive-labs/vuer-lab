@@ -19,10 +19,8 @@ ROLE = (
     "You control a robot with the tools of the server `robot`. Do the task, look at the "
     "scene before you decide, and end with one short sentence on what you did."
 )
-LOGIN = (
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "CLAUDE_CONFIG_DIR",
-)  # the rest is of a session around it
+# What a login needs. The other variables of Claude Code are of a session around it.
+LOGIN = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_")
 
 
 async def claude_code(model: str, instruction: str, tools) -> dict:
@@ -32,7 +30,9 @@ async def claude_code(model: str, instruction: str, tools) -> dict:
             "The harness claude-code needs the command `claude` and a login"
         )
     env = {
-        k: v for k, v in os.environ.items() if k in LOGIN or not k.startswith("CLAUDE")
+        name: value
+        for name, value in os.environ.items()
+        if name.startswith(LOGIN) or not name.startswith("CLAUDE")
     }
     async with served(tools) as url:
         config = {"mcpServers": {"robot": {"type": "http", "url": url}}}

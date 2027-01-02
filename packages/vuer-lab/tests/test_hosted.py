@@ -516,3 +516,13 @@ class Hosted(Tasks):
             packages = self.start()["plan"]["packages"]
         ours = installed(("vuer-lab", "vuer-env"))
         self.assertEqual(packages, ours | {"mujoco": "1.2.3"})
+        file = self.root / "requirements.txt"
+        file.write_text("vuer_lab==0.2.5\nnumpy==2.4.6\npillow>=12\n")
+        with patch.object(hosted, "UNLISTED", {"mujoco": "1.2.3"}):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                packages = hosted._packages(self.root)
+            self.assertEqual(packages, {"mujoco": "1.2.3", "numpy": "2.4.6"})
+            self.assertIn("pillow>=12 is no NAME==VERSION", said.getvalue())
+            file.write_text("mujoco-core==4.2.0\n")
+            self.assertEqual(hosted._packages(self.root), {"mujoco-core": "4.2.0"})

@@ -9,15 +9,16 @@ import functools
 import hashlib
 import inspect
 import json
+import shlex
 import shutil
 import tarfile
 from importlib.metadata import distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .loading import OURS, PIN, Env, Policy, requirements
+from .loading import Env, Policy, requirements
 
-OWN = ("run_setup", "root", "keep_files")  # what this module adds to a run config
+NEEDS = "/tmp/vuer-lab-requirements.txt"
 
 
 def run_config(on):
@@ -54,7 +55,8 @@ def run_there(on, function, env: Env, policy, starts, *rest):
         with _unpacked(bundle, about, files, who) as here:
             return await function(*here, [start], *rest)
 
-    run = dls.udf(config=_with_software(config, env.folder))
+    extras = ["agentic"] if isinstance(getattr(who, "harness", None), str) else []
+    run = dls.udf(config=_with_software(config, env.folder, extras))
     sent = {"bundle": _keep(lake, env.folder), "files": files}
     if inspect.iscoroutinefunction(function):
         return _wait_for(run(there_async), starts, sent)
@@ -77,30 +79,27 @@ def _lake():
     return DreamLake(default_namespace(account()))
 
 
-def _with_software(config, folder):
+def _with_software(config, folder, extras=()):
     """The run config with what every trial needs. The machine stays the one you chose."""
     from dataclasses import replace
 
-    packages = " ".join(f"'{line}'" for line in software(folder))
+    lines = shlex.join(software(folder, extras))
     return replace(
         config,
         root=True,  # so that the policy can be another user
         keep_files=False,
-        run_setup=[f"uv pip install --system -q {packages}", *config.run_setup],
+        run_setup=[
+            f"printf '%s\\n' {lines} > {NEEDS}",
+            f"uv pip install --system -q -r {NEEDS}",
+            *config.run_setup,
+        ],
     )
 
 
-def software(folder) -> list[str]:
-    """What a container must have: the packages of the bundle, and this vuer-lab."""
-    lines, extras = [], ""
-    for line in requirements(folder):
-        found = PIN.match(line)
-        name = (found[1] if found else line).lower()
-        if name in OURS:
-            extras = found[2] or extras if name == "vuer-lab" else extras
-        else:
-            lines.append(line)
-    return [*(_same_here(name, extras * (name == "vuer-lab")) for name in OURS), *lines]
+def software(folder, extras=()) -> list[str]:
+    """What a container must have: this Vuer Lab, and the packages of the bundle."""
+    lab = f"[{','.join(extras)}]" if extras else ""
+    return [_same_here("vuer-lab", lab), _same_here("vuer-env"), *requirements(folder)]
 
 
 def _same_here(name, extras="") -> str:

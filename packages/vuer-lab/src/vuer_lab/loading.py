@@ -15,13 +15,15 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import mkdtemp
 
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+
 from .agents import is_agent
 from .bundles import _folder, _read_bundle, _select, open_task, task_env
 from .policy_process import PolicyProcess
 from .remote_policy import RemotePolicy
 
 REFERENCE = re.compile(r"([a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*)(?:@([1-9]\d*))?")
-PIN = re.compile(r"([A-Za-z0-9][\w.-]*)\s*(\[[^\]]*\])?\s*==\s*([^\s;#]+)")
 OURS = ("vuer-lab", "vuer-env")  # they run the bundle, so the caller's versions count
 
 
@@ -154,7 +156,7 @@ class Env:
     def open(self):
         """Build it in this process. This runs code of the bundle."""
         if wrong := missing(requirements(self.folder)):
-            raise RuntimeError(
+            raise ValueError(
                 f"{self.source} needs {', '.join(wrong)}. Install what "
                 f"{self.folder / 'requirements.txt'} lists, or run it on other compute"
             )
@@ -250,35 +252,43 @@ def _inside(folder, name) -> Path:
 
 def tools_file(env: Env) -> Path | None:
     """The ``tools.py`` of an environment: what an agent can do in it. See ``agentic``."""
-    _, _, entries = _read_bundle(env.folder)
     if env.env is None:
         return None
-    place = _folder(env.folder, entries[env.env], "tools.py")
+    root, _, entries = _read_bundle(env.folder)
+    place = _folder(root, entries[env.env], "tools.py")
     return place and place / "tools.py"
 
 
-def requirements(folder) -> list[str]:
-    """The packages that a bundle lists in ``requirements.txt``, one line for each."""
+def requirements(folder) -> dict[str, Requirement | None]:
+    """The lines of ``requirements.txt`` in a bundle, without the ones for Vuer Lab itself.
+
+    A line that is no requirement, such as an option for pip, has ``None``.
+    """
     file = Path(folder) / "requirements.txt"
     if not file.is_file():
-        return []
-    lines = (
-        line.partition("#")[0].strip() for line in file.read_text("utf-8").splitlines()
-    )
-    return [line for line in lines if line]
+        return {}
+    found = {}
+    for line in file.read_text("utf-8").splitlines():
+        line = re.sub(r"(^|\s)#.*", "", line).strip()
+        try:
+            need = Requirement(line) if line else None
+        except InvalidRequirement:
+            need = None
+        if line and not (need and canonicalize_name(need.name) in OURS):
+            found[line] = need
+    return found
 
 
-def missing(lines) -> list[str]:
-    """Which of these packages are not installed here in the version that a line pins."""
+def missing(needs: Mapping[str, Requirement | None]) -> list[str]:
+    """Which of these packages are not installed here in a version that is allowed."""
     wrong = []
-    for line in lines:
-        found = PIN.match(line)
-        if not found or found[1].lower() in OURS:
+    for need in needs.values():
+        if need is None or (need.marker and not need.marker.evaluate()):
             continue
         try:
-            here = version(found[1])
+            here = version(need.name)
         except PackageNotFoundError:
             here = None
-        if here != found[3]:
-            wrong.append(f"{found[1]} {found[3]} (here: {here or 'not installed'})")
+        if here is None or not need.specifier.contains(here, prereleases=True):
+            wrong.append(f"{need} (here: {here or 'not installed'})")
     return wrong
