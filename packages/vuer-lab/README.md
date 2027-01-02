@@ -468,7 +468,7 @@ An entry named `cube-lift` has the task ID `cube_lift`.
 ## Evaluate a policy on a task
 
 ```sh
-pip install 'vuer-lab[eval]'
+pip install 'vuer-lab[eval]' mujoco
 vuer-lab --bundle . --task cube-lift evaluate policy.py --episodes 20 --out runs/1
 ```
 
@@ -478,6 +478,9 @@ seed 1: failed  not_held_above_table  held_s=0  max_height_m=0
 ...
 19 of 20 fair starts passed
 ```
+
+Vuer Lab does not install a simulator. `mujoco` is for an environment built on MuJoCo. For another
+one, install what its `env.py` imports.
 
 Instead of `policy.py` you can name `nop`, `oracle` or `oracle:NAME`, see
 [below](#check-a-task-before-you-publish-it). Without `--out` nothing is stored,
