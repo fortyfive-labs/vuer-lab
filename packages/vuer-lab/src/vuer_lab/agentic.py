@@ -666,7 +666,9 @@ async def trials(env: Env, who, starts, realtime, max_calls, at_once) -> list[tu
                             max_calls=max_calls,
                             thread=thread,
                         )
-                        done[index] = await _trial(env, episode, who, setups, start)
+                        done[index] = await _trial(
+                            env, episode, who, setups, start, realtime
+                        )
                         if episode.fault is not None:
                             break  # the next one gets a new simulator
 
@@ -696,7 +698,7 @@ async def _opened(env, thread):
             await asyncio.wrap_future(thread.submit(close))
 
 
-async def _trial(env, episode, who, setups, start):
+async def _trial(env, episode, who, setups, start, realtime):
     """One trial and its curves. If a harness, a tool or the simulator broke, the trial has
     no result: the verdict is unknown, and ``error`` says why."""
     seed, options = split(env, start)
@@ -711,7 +713,7 @@ async def _trial(env, episode, who, setups, start):
         except Exception as broken:
             result = {"success": None, "length": episode.steps, "error": _where(broken)}
         trial = {"start": start, **describe(episode._opened, result)}
-        trial |= {"calls": episode.calls, "events": episode.events}
+        trial |= {"realtime": realtime, "calls": episode.calls, "events": episode.events}
         trial |= {} if said is None else {"agent": said}
         return trial, curves_of(episode._opened)
     finally:
