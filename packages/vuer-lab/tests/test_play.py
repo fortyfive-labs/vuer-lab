@@ -354,6 +354,7 @@ class Logged(unittest.TestCase):
             "reason": "mug_tipped",
             "length": 2,
             "results": {"spilled": 1.5},
+            "realtime": False,
             "calls": [
                 {"tool": "Look", "arguments": {}, "answer": {"a": 1}, "time_s": [0, 0]},
                 {"tool": "Go", "arguments": {"to": 1}, "error": "no", "time_s": [0, 1]},
@@ -369,6 +370,9 @@ class Logged(unittest.TestCase):
         rows = Run()
         log_trials(rows, [trial, trial])
         self.assertIn("mug_tipped", json.dumps(rows.said, default=str))
+        for log in (run, rows):
+            (given,) = [said[2] for said in log.said if said[0] == "run.params.set"]
+            self.assertIs(given["realtime"], False)
 
 
 class Run:

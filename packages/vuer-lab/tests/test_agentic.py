@@ -405,6 +405,7 @@ class Agentic(Bundles):
         standing = self.run_agent(agent)
         self.assertEqual(standing["agent"], "running")
         self.assertEqual(standing["calls"][1]["time_s"][0], 0.0)
+        self.assertEqual((running["realtime"], standing["realtime"]), (True, False))
 
     def test_a_slow_simulator_is_not_thinking_time(self):
         def slow(ctx):

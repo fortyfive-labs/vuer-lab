@@ -163,6 +163,7 @@ def log_trial(run, trial, curves):
         verdict=trial["verdict"],
         reason=trial["reason"] or "",
         length=trial["length"],
+        **{name: trial[name] for name in ("realtime",) if name in trial},
         **{f"start.{name}": value for name, value in trial["start"].items()},
     )
     if curves.columns and not run.files().list(".dreamrc"):  # yours stays
@@ -200,6 +201,7 @@ def log_trials(run, trials):
         passed=passed,
         verdicts=[trial["verdict"] for trial in trials],
         reasons=[trial["reason"] or "" for trial in trials],
+        **{name: trials[0][name] for name in ("realtime",) if name in trials[0]},
     )
 
 

@@ -255,6 +255,7 @@ with Experiment("my-team/my-project/first-try", dash_url=True).run as run:
 | `start`, `length`, `time_s` | the start, the steps and the simulated seconds |
 | `results` | the numbers that the score wrote |
 | `error` | what broke in the policy or the agent, if something did |
+| `realtime` | agents only: whether time went on while the agent was thinking |
 | `calls` | agents only: every tool call with its arguments, its answer and its times |
 | `events` | agents only: everything that was reported |
 | `agent` | agents only: what the agent or the harness returned |
