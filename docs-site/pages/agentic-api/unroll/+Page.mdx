@@ -212,10 +212,11 @@ from vuer_lab import Env, Policy, unroll
 
 env = Env.load("fortyfive/coffee-pick@19")
 policy = Policy.load("fortyfive/coffee-pick@19")
-with Experiment("my-team/my-project/first-try").run as run:
+with Experiment("my-team/my-project/first-try", dash_url=True).run as run:
     unroll(env, policy, {"mug_offset": 0.12}, log=run)
 ```
 
+- `dash_url=True` sends the run to DreamLake. Without it, `Experiment` only writes to the folder `.dreamlake` here.
 - `unroll` logs the curves of the score and the verdict.
 - `agentic.unroll` also logs every tool call with its answer.
 - `evaluate` logs one row for each start. With `dash="my-team/my-project"`, each start gets a run of its own.
