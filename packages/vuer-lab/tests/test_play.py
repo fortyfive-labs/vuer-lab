@@ -181,6 +181,23 @@ class Loading(Bundles):
 
 
 class Play(Bundles):
+    def test_provider_selects_compute_and_on_still_works(self):
+        env = Env.load(self.root, task="cube-lift")
+        policy = Policy.load(self.root)
+        trial = {"verdict": "passed"}
+        for options in ({"provider": "cpu.yaml"}, {"on": "cpu.yaml"}):
+            with patch.object(compute, "run_there", return_value=[(trial, None, None)]) as run:
+                self.assertIs(unroll(env, policy, **options), trial)
+                self.assertEqual(run.call_args.args[0], "cpu.yaml")
+                self.assertEqual(evaluate(env, policy, [{}], **options), [trial])
+                self.assertEqual(run.call_args.args[0], "cpu.yaml")
+                self.assertEqual(run.call_count, 2)
+        with self.assertRaisesRegex(ValueError, "provider=.*on="):
+            unroll(env, policy, provider={}, on="cpu.yaml")
+        with self.assertRaisesRegex(ValueError, "provider=.*on="):
+            evaluate(env, policy, [{}], provider={}, on="cpu.yaml")
+
+
     def test_one_trial(self):
         env = Env.load(self.root, task="cube-lift")
         trial = unroll(env, Policy.load(self.root), {"seed": 3})
@@ -326,9 +343,9 @@ class Compute(Bundles):
             patch.object(dls, "Source", str),
             patch.object(loading, "missing", lambda lines: []),
         ):
-            trial = unroll(env, Policy.load(self.root), {"seed": 1}, on=machine)
+            trial = unroll(env, Policy.load(self.root), {"seed": 1}, provider=machine)
             starts = [{"seed": 1}, {"seed": 2}]
-            many = evaluate(env, Policy.load(self.root), starts, on=machine)
+            many = evaluate(env, Policy.load(self.root), starts, provider=machine)
         self.assertEqual(trial["verdict"], "passed")
         self.assertEqual(trial, many[0])
         self.assertEqual([one["start"] for one in many], starts)

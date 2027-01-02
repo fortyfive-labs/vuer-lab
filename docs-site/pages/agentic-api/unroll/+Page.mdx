@@ -9,7 +9,7 @@ description: "Run one trial or many starts, with a policy or with an agent, here
 
 # unroll and agentic.unroll
 
-This page needs `vuer-lab` 0.7.0 and version 22 of Coffee Pick.
+This page uses `vuer-lab` 0.8.0 and version 22 of Coffee Pick.
 
 `unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
 
@@ -20,7 +20,10 @@ You need Linux, the command `dl` with a login, and the packages that the bundle 
 ```sh
 dl bundle pull fortyfive/coffee-pick@22 -o coffee
 uv venv --python 3.12
-uv pip install -r coffee/requirements.txt "vuer-lab[agentic]"
+# Coffee Pick 22 pins the previous Vuer Lab. Keep its simulator dependencies.
+grep -v '^vuer-lab==' coffee/requirements.txt > coffee-requirements.txt
+uv pip install -r coffee-requirements.txt 'vuer-lab[agentic,hosted]==0.8.0'
+source .venv/bin/activate
 ```
 
 A graphics card is faster, but you do not need one. Without it, install the drivers that do its work on the processor. On Ubuntu or Debian:
@@ -265,28 +268,85 @@ Every environment with tools also has these five:
 | `GetExecution` | says whether a motion runs, succeeded, failed or was cancelled |
 | `CancelExecution` | stops a motion, and the robot holds its last command |
 
-## On other compute
+## Run the episode on a worker
 
-All four functions take `on`, a run config or a YAML file with one. Each start becomes a run of its own, and they go on at the same time.
+The bundle supplies the task, expert and dependencies. Choose the machine separately with
+`provider=`. The worker runs the episode loop, so observations and actions stay there.
+The caller waits for the trial.
 
 ```python
+# remote_episode.py
 from dreamlake.lakeshore import RunConfig
+from vuer_lab import Env, Policy, unroll
+
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
+policy = Policy.load("fortyfive/coffee-pick@22", name="expert")
+cfg = RunConfig(
+    compute="my-team/my-cluster",  # Replace with your namespace and connection.
+    resources={"cpu": 4, "memory": "16GiB"},
+    timeout_s=600,
+)
+trial = unroll(env, policy, start={"mug_offset": 0.12}, provider=cfg)
+print(trial["verdict"])
+```
+
+For a sweep, save the same settings in a separate file. Each start becomes a separate
+Lakeshore run. Use this instead of the single trial above to compare two mug positions.
+
+```yaml
+# worker.yaml
+compute: my-team/my-cluster
+resources: {cpu: 4, memory: 16GiB}
+timeout_s: 600
+```
+
+```python
+# sweep.py
 from vuer_lab import Env, Policy, evaluate
 
 env = Env.load("fortyfive/coffee-pick@22", task="serve")
-policy = Policy.load("fortyfive/coffee-pick@22")
+policy = Policy.load("fortyfive/coffee-pick@22", name="expert")
 starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
-
-large = RunConfig(
-    compute="my-team/my-cluster",  # your own compute
-    resources={"cpu": 4, "memory": "16GiB", "gpu": 1},
-    timeout_s=600,
-)
-for trial in evaluate(env, policy, starts, on=large):
+for trial in evaluate(env, policy, starts, provider="worker.yaml"):
     print(trial["start"], trial["verdict"])
 ```
 
-The run config says which machine. The bundle says which packages, in its `requirements.txt`. This needs `vuer-lab[hosted]`.
+`unroll`, `evaluate` and their `agentic` counterparts accept a RunConfig, a mapping
+or a YAML path. YAML supports `compute`, `resources`, `timeout_s` and `priority`.
+Omit the provider to run locally. Existing calls with `on=` work too.
+Supplying both options raises a ValueError.
+
+## Serve a bundle policy on a different host
+
+To keep the simulator local, start the expert on a trusted host with the same
+dependencies. Set the same secret `VUER_ENV_TOKEN` on both machines. On the server,
+set `PRIVATE_BIND` to its private interface and `CERT` and `KEY` to absolute TLS
+certificate and key paths. This expert needs its Python code directory and a recipe.
+
+```bash
+# serve_expert.sh
+dl bundle pull 'fortyfive/coffee-pick@22#expert' -o coffee-expert
+cd coffee-expert
+PYTHONPATH="$PWD/wrappers/python" vuer-lab act experts/serve/expert.py \
+  --input recipe=model/recipe.json --host "$PRIVATE_BIND" --port 8768 \
+  --cert "$CERT" --key "$KEY"
+```
+
+Set `EXPERT_URI` to a trusted address such as `wss://expert.example.org:8768`.
+The client connects to the running service when the trial starts. Every step sends
+an observation to the expert and receives one action. The server handles one trial
+at a time. Stop it with Ctrl-C after the last trial.
+
+```python
+# local_sim.py
+import os
+from vuer_lab import Env, Policy, unroll
+
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
+policy = Policy.load(os.environ["EXPERT_URI"])
+trial = unroll(env, policy, start={"mug_offset": 0.12})
+print(trial["verdict"], trial["length"])
+```
 
 ## Logs
 
@@ -328,4 +388,4 @@ If a harness, a tool or the simulator breaks, the trial has no result. `agentic.
 ## Limits
 
 - An agent and its tools run in the same process as the score, so run only agents you trust. For a policy you do not trust, use [`dl bundle run`](https://cli.dreamlake.ai/bundles/evaluate).
-- `harness="claude-code"` needs the command `claude` and its login on the machine that runs the trial, so with `on=` that machine has to have both.
+- `harness="claude-code"` needs the command `claude` and its login on the machine that runs the trial, so with `provider=` that machine has to have both.
