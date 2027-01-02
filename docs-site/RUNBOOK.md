@@ -39,7 +39,8 @@ The docs have the version number of the `vuer-lab` package.
    git push origin <merged commit>:refs/heads/publish-production
    ```
 
-   A reviewer of the `pypi` environment approves the upload on the page of the run. If the upload
+   The `pypi` environment accepts only `publish-production`. The upload starts automatically
+   after the tests pass. Confirm the version is on PyPI before publishing docs. If the upload
    fails, choose **Re-run failed jobs**, which uploads the same files. Pushing the same commit again
    starts nothing.
 

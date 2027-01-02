@@ -40,6 +40,8 @@ def placement(provider=None, *, queue=None, config=None, on=None):
     """Resolve a compute connection or a run config. None means local execution."""
     if provider is not None and on is not None:
         raise ValueError("Choose either provider= or on=, not both")
+    if queue is not None and (provider is not None or on is not None):
+        raise ValueError("Choose either provider= (alias on=) or queue=, not both")
     if queue is not None and (
         not isinstance(queue, str) or not queue.strip() or queue != queue.strip() or "/" in queue
     ):

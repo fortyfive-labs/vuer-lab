@@ -181,6 +181,16 @@ class Loading(Bundles):
 
 
 class Play(Bundles):
+    def test_queue_excludes_provider_and_on_before_loading(self):
+        for route in ({"provider": "team/cpu"}, {"on": "missing.yaml"}, {"provider": {}}):
+            with self.subTest(route=route), patch.object(compute, "run_config") as resolve:
+                with self.assertRaisesRegex(ValueError, "provider=.*queue="):
+                    unroll(None, None, queue="batch", **route)
+                with self.assertRaisesRegex(ValueError, "provider=.*queue="):
+                    evaluate(None, None, [{}], queue="batch", **route)
+                resolve.assert_not_called()
+
+
     @unittest.skipUnless(find_spec("dreamlake") and find_spec("dreamlake.lakeshore"), "hosted")
     def test_provider_selects_compute_and_on_still_works(self):
         env = Env.load(self.root, task="cube-lift")
@@ -311,11 +321,12 @@ class Compute(Bundles):
         from dreamlake.lakeshore import RunConfig
 
         cfg = RunConfig(resources={"cpu": 4})
-        target = compute.placement("team/cpu", config=cfg, queue="batch")
+        target = compute.placement("team/cpu", config=cfg)
         self.assertIsNone(cfg.compute)
         self.assertEqual((target.compute, target.resources), ("team/cpu", {"cpu": 4}))
         self.assertIsNone(compute.placement())
         self.assertIsNone(compute.placement(queue="default").compute)
+        self.assertIs(compute.placement(queue="batch", config=target), target)
         self.assertIs(compute.placement(config=cfg), cfg)
         self.assertEqual(compute.placement(on="team/cpu").compute, "team/cpu")
         with self.assertRaisesRegex(ValueError, "different connections"):
@@ -372,8 +383,7 @@ class Compute(Bundles):
             trial = unroll(env, Policy.load(self.root), {"seed": 1}, provider=machine)
             starts = [{"seed": 1}, {"seed": 2}]
             many = evaluate(
-                env, Policy.load(self.root), starts, provider="team/gpus", queue="batch",
-                config={"run_setup": ["echo ready"]},
+                env, Policy.load(self.root), starts, queue="batch", config=machine,
             )
         self.assertEqual(seen["options"], [{}, {"queue": "batch"}])
         self.assertEqual(trial["verdict"], "passed")

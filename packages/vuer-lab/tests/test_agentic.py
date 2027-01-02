@@ -85,12 +85,13 @@ class Agentic(Bundles):
 
         async def remote(provider, function, env, who, starts, *rest, queue):
             self.assertEqual(provider.compute, "team/cpu")
-            self.assertEqual(queue, "batch")
+            self.assertEqual(queue, options.get("queue"))
             return [({"verdict": "passed"}, None) for start in starts]
 
         for options in (
-            {"provider": "team/cpu", "queue": "batch", "config": {"resources": {"cpu": 1}}},
-            {"on": {"compute": "team/cpu"}, "queue": "batch"},
+            {"provider": "team/cpu", "config": {"resources": {"cpu": 1}}},
+            {"on": {"compute": "team/cpu"}},
+            {"queue": "batch", "config": {"compute": "team/cpu"}},
         ):
             with patch("vuer_lab.compute.run_there", remote):
                 self.assertEqual(self.run_agent(agent, **options)["verdict"], "passed")
@@ -104,6 +105,14 @@ class Agentic(Bundles):
             asyncio.run(agentic.evaluate(
                 self.env, starts=[{}], agent=agent, provider={}, on="cpu.yaml"
             ))
+
+    def test_queue_excludes_provider_and_on_before_agent_setup(self):
+        for route in ({"provider": "team/cpu"}, {"on": "missing.yaml"}, {"on": {}}):
+            with self.subTest(route=route):
+                with self.assertRaisesRegex(ValueError, "provider=.*queue="):
+                    asyncio.run(agentic.unroll(self.env, queue="batch", **route))
+                with self.assertRaisesRegex(ValueError, "provider=.*queue="):
+                    asyncio.run(agentic.evaluate(self.env, starts=[{}], queue="batch", **route))
 
     def test_the_sync_pattern(self):
         async def agent(tools, instruction):
