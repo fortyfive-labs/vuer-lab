@@ -713,7 +713,11 @@ async def _trial(env, episode, who, setups, start, realtime):
         except Exception as broken:
             result = {"success": None, "length": episode.steps, "error": _where(broken)}
         trial = {"start": start, **describe(episode._opened, result)}
-        trial |= {"realtime": realtime, "calls": episode.calls, "events": episode.events}
+        trial |= {
+            "realtime": realtime,
+            "calls": episode.calls,
+            "events": episode.events,
+        }
         trial |= {} if said is None else {"agent": said}
         return trial, curves_of(episode._opened)
     finally:
