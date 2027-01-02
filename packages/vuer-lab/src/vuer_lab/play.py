@@ -14,13 +14,23 @@ functions for an agent, which calls tools when it wants to.
 import secrets
 import subprocess
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
-from types import SimpleNamespace
 
 from .config import DEFAULT_EPISODE_STEPS
 from .episodes import run_seed
 from .loading import Env, Policy
+
+
+@dataclass
+class Curves:
+    """What the score wrote at every step: ``columns`` by name, and its ``results``."""
+
+    columns: dict = field(default_factory=dict)
+    results: dict = field(default_factory=dict)
+    step_s: float = 0.0
+
 
 VERDICTS = {True: "passed", False: "failed", None: "unknown"}
 
@@ -162,17 +172,13 @@ def describe(opened, result: Mapping) -> dict:
     return trial | {key: result[key] for key in ("error",) if key in result}
 
 
-def curves_of(opened):
-    """A copy of what the score wrote at every step: ``columns``, ``step_s`` and ``results``."""
+def curves_of(opened) -> Curves:
+    """A copy of the ledger, which belongs to the next episode soon."""
     scoring = getattr(getattr(opened, "unwrapped", opened), "scoring", None)
-    ledger = getattr(scoring, "ledger", None)
-    return SimpleNamespace(
-        columns={
-            name: list(row) for name, row in getattr(ledger, "columns", {}).items()
-        },
-        results=dict(getattr(ledger, "results", {})),
-        step_s=getattr(ledger, "step_s", 0.0),
-    )
+    if (ledger := getattr(scoring, "ledger", None)) is None:
+        return Curves()
+    columns = {name: list(row) for name, row in ledger.columns.items()}
+    return Curves(columns, dict(ledger.results), ledger.step_s)
 
 
 def _describe_recording(env, opened, policy, seed):

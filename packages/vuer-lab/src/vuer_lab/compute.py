@@ -41,21 +41,20 @@ def run_there(on, function, env: Env, policy, *rest):
     import dreamlake.lakeshore as dls
 
     config, lake = run_config(on), _lake()
+    about, (files, who) = _describe(env), _send_policy(lake, policy)
+
+    # These two go with the run as they are, with the agent and its tools in them.
+    def there(bundle, files):
+        with _unpacked(bundle, about, files, who) as here:
+            return function(*here, *rest)
+
+    async def there_async(bundle, files):
+        with _unpacked(bundle, about, files, who) as here:
+            return await function(*here, *rest)
+
+    there = there_async if inspect.iscoroutinefunction(function) else there
     run = dls.udf(config=_with_software(config, env.folder))
-    sent = _keep(lake, env.folder), _describe(env), *_send_policy(lake, policy)
-    if inspect.iscoroutinefunction(function):
-        return run(_answer_async).remote(function, *sent, *rest)
-    return run(_answer).remote(function, *sent, *rest)
-
-
-def _answer(function, bundle, env, files, policy, *rest):
-    with _unpacked(bundle, env, files, policy) as here:
-        return function(*here, *rest)
-
-
-async def _answer_async(function, bundle, env, files, policy, *rest):
-    with _unpacked(bundle, env, files, policy) as here:
-        return await function(*here, *rest)
+    return run(there).remote(_keep(lake, env.folder), files)
 
 
 def _lake():
