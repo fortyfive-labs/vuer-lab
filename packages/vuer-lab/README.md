@@ -77,6 +77,38 @@ print(left[hand + ".joints.left_1.position.measured"][:, 0])  # [0.4 0.5]
 
 For a new recording, pass each group of bindings separately to `recording_signals(columns, measured, targets)`. It checks the actual array widths and rejects missing or duplicate components. Use `read_signals` directly for a partial mapping from an older run. You can also run `python -m vuer_lab.check_signals --help` to check a saved manifest or export a name map for a numeric MCAP.
 
+## Load an independently released Python policy
+
+Use a trusted release record to pin the SHA-256 digest of `manifest.json`.
+Supply the environment's own provider description and its kinematics object.
+The loader checks the package before importing Python. It runs trusted code in
+the current process with your privileges.
+
+```python
+from vuer_lab.policy_package import load_policy
+
+def open_expert(directory, manifest_sha256, provider, kinematics):
+    return load_policy(
+        directory,
+        digest=manifest_sha256,
+        provider=provider,
+        kinematics=kinematics,
+    )
+```
+
+A flat `policy-package/1` directory contains `manifest.json` and at least
+`policy.py`, `params.json`, `requirements.lock` and `smoke.json`. Set the
+manifest's `entry` to `policy.py:load_policy`. Declare `requires.interface`
+and any required provider fields. Map each payload filename to its SHA-256
+hex digest in `files_sha256`. An optional `python` field pins the major and
+minor version, for example `"3.11"`.
+
+Install dependencies separately. The factory `load_policy(root, *, kinematics)`
+receives a temporary directory of verified files and an object with callable
+`pose` and `solve` methods. Read assets before returning the policy. The
+directory is removed when the factory returns. For checks without executing
+the policy, use `vuer_lab.compatibility.verify_package(directory, digest=manifest_sha256, provider=provider)`.
+
 ## Train a policy with PPO
 
 This needs `vuer-lab[train]`. Supply one of three targets in `run.json`:
