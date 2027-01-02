@@ -79,6 +79,7 @@ def evaluate(
 ) -> list[dict]:
     """Run one trial for each start, and return them in this order.
 
+    With ``on``, each start is a run of its own, and they go on at the same time.
     ``log`` is an open run that gets one row for each trial. ``dash`` is
     ``NAMESPACE/PROJECT``, where each trial becomes a run of its own.
     """

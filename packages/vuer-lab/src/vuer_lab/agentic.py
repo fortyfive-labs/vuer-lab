@@ -551,6 +551,8 @@ async def evaluate(
 ) -> list[dict]:
     """Run one trial for each start, ``at_once`` of them at the same time.
 
+    With ``on``, each start is a run of its own instead, and the compute decides how many go
+    on at the same time.
     The rest is as in ``unroll`` here, and ``log`` and ``dash`` as in ``vuer_lab.evaluate``.
     """
     starts = list(starts)

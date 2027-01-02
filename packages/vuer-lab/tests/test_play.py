@@ -4,6 +4,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,10 +205,16 @@ class Compute(Bundles):
 
         def udf(*, config):
             seen["config"] = config
+
+            def remote(function, start, *, bundle, files):
+                seen["runs"] = seen.get("runs", 0) + 1
+                return function(start, kept.get(bundle), kept.get(files))
+
             return lambda function: SimpleNamespace(
-                remote=lambda *args: function(
-                    *(kept.get(a, a) if isinstance(a, str) else a for a in args)
-                )
+                remote=partial(remote, function),
+                map=lambda starts, kwargs: (
+                    remote(function, start, **kwargs) for start in starts
+                ),
             )
 
         self.write("requirements.txt", "vuer-lab==0.1.0\nnumpy==2.0.0\n")
@@ -220,9 +227,12 @@ class Compute(Bundles):
             patch.object(loading, "missing", lambda lines: []),
         ):
             trial = unroll(env, Policy.load(self.root), {"seed": 1}, on=machine)
-            again = unroll(env, Policy.load(self.root), {"seed": 1}, on=machine)
+            starts = [{"seed": 1}, {"seed": 2}]
+            many = evaluate(env, Policy.load(self.root), starts, on=machine)
         self.assertEqual(trial["verdict"], "passed")
-        self.assertEqual(trial, again)
+        self.assertEqual(trial, many[0])
+        self.assertEqual([one["start"] for one in many], starts)
+        self.assertEqual(seen["runs"], 3)
         self.assertEqual(len(kept), 2)  # the bundle and the policy, each of them once
         config = seen["config"]
         self.assertEqual((config.compute, config.root), ("team/gpus", True))

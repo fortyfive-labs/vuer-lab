@@ -33,9 +33,11 @@ def run_config(on):
     return RunConfig(**on)
 
 
-def run_there(on, function, env: Env, policy, *rest):
-    """What ``function(env, policy, *rest)`` returns, from the machine that ``on`` describes.
+def run_there(on, function, env: Env, policy, starts, *rest):
+    """What ``function(env, policy, starts, *rest)`` returns, a list with one item for each
+    start, from the machines that ``on`` describes.
 
+    Each start is a run of its own, so they go on at the same time if there is room.
     Returns an awaitable if it is an async function.
     """
     import dreamlake.lakeshore as dls
@@ -44,17 +46,27 @@ def run_there(on, function, env: Env, policy, *rest):
     about, (files, who) = _describe(env), _send_policy(lake, policy)
 
     # These two go with the run as they are, with the agent and its tools in them.
-    def there(bundle, files):
+    def there(start, bundle, files):
         with _unpacked(bundle, about, files, who) as here:
-            return function(*here, *rest)
+            return function(*here, [start], *rest)
 
-    async def there_async(bundle, files):
+    async def there_async(start, bundle, files):
         with _unpacked(bundle, about, files, who) as here:
-            return await function(*here, *rest)
+            return await function(*here, [start], *rest)
 
-    there = there_async if inspect.iscoroutinefunction(function) else there
     run = dls.udf(config=_with_software(config, env.folder))
-    return run(there).remote(_keep(lake, env.folder), files)
+    sent = {"bundle": _keep(lake, env.folder), "files": files}
+    if inspect.iscoroutinefunction(function):
+        return _wait_for(run(there_async), starts, sent)
+    if len(starts) == 1:  # the only one shows what it prints
+        return run(there).remote(*starts, **sent)
+    return [one for (one,) in run(there).map(starts, kwargs=sent)]
+
+
+async def _wait_for(there, starts, sent):
+    if len(starts) == 1:
+        return await there.remote(*starts, **sent)
+    return [one async for (one,) in there.map(starts, kwargs=sent)]
 
 
 def _lake():
