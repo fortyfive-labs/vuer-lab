@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
 
+from .compute import placement
 from .config import DEFAULT_EPISODE_STEPS
 from .episodes import run_seed
 from .loading import Env, Policy
@@ -35,19 +36,14 @@ class Curves:
 VERDICTS = {True: "passed", False: "failed", None: "unknown"}
 
 
-def _provider(provider, on):
-    """Resolve the original on= spelling before starting any work."""
-    if provider is not None and on is not None:
-        raise ValueError("Choose either provider= or on=, not both")
-    return provider if provider is not None else on
-
-
 def unroll(
     env: Env,
     policy: Policy | str | Path,
     start: Mapping | None = None,
     *,
     provider=None,
+    queue=None,
+    config=None,
     on=None,
     log=None,
     record: str | Path | None = None,
@@ -55,18 +51,20 @@ def unroll(
 ) -> dict:
     """Run one trial, and return its verdict and what was measured.
 
-    ``start`` supplies the reset seed and options. Use ``provider`` to run elsewhere
-    with a ``dreamlake.lakeshore.RunConfig``, a mapping or a YAML file. The original
-    ``on`` spelling remains an alias. Omit both to run in this process.
+    ``start`` supplies the reset seed and options. Choose a compute connection with
+    ``provider="namespace/connection"``, a queue with ``queue``, and resources with
+    ``config`` (a RunConfig, mapping or YAML file). A queue alone uses the selected
+    connection. For compatibility, ``provider`` or ``on`` can take the run config.
+    Omit all four options to run in this process.
     ``log`` is an open experiment run that receives the curves and verdict.
     ``record`` names a new directory for the motion recording, with the robot
     named by ``robot``. There is no recording if the policy failed before acting.
     """
-    provider = _provider(provider, on)
+    provider = placement(provider, queue=queue, config=config, on=on)
     robot = robot if record is not None else None
     if record is not None and Path(record).exists():
         raise ValueError(f"{record} exists. Choose a new folder for the recording")
-    ((trial, curves, recording),) = _trials(env, policy, [start], provider, robot)
+    ((trial, curves, recording),) = _trials(env, policy, [start], provider, robot, queue=queue)
     if recording is not None:
         recording.save(Path(record))
         trial["recording"] = str(record)
@@ -83,21 +81,23 @@ def evaluate(
     starts: Iterable[Mapping],
     *,
     provider=None,
+    queue=None,
+    config=None,
     on=None,
     log=None,
     dash: str | None = None,
 ) -> list[dict]:
     """Run one trial for each start, and return them in this order.
 
-    With ``provider`` (alias ``on``), each start is a separate remote run.
+    As in ``unroll``, ``provider``, ``queue`` or ``config`` sends each start to compute.
     ``log`` is an open run that gets one row for each trial. ``dash`` is
     ``NAMESPACE/PROJECT``, where each trial becomes a run of its own.
     """
-    provider = _provider(provider, on)
+    provider = placement(provider, queue=queue, config=config, on=on)
     starts = list(starts)
     if not starts:
         raise ValueError("Give at least one start")
-    done = _trials(env, policy, starts, provider)
+    done = _trials(env, policy, starts, provider, queue=queue)
     return keep(env, done, log, dash)
 
 
@@ -118,14 +118,14 @@ def keep(env, done, log, dash) -> list[dict]:
     return trials
 
 
-def _trials(env, policy, starts, on, robot=None):
+def _trials(env, policy, starts, on, robot=None, *, queue=None):
     policy = Policy.load(policy)
     starts = [dict(start or {}) for start in starts]
     if on is None:
         return trials(env, policy, starts, robot)
     from .compute import run_there
 
-    return run_there(on, trials, env, policy, starts, robot)
+    return run_there(on, trials, env, policy, starts, robot, queue=queue)
 
 
 def trials(env: Env, policy: Policy, starts, robot: str | None = None) -> list[tuple]:
