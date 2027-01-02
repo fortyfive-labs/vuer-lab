@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 from .agents import is_agent, solution
 from .bundles import _read_bundle, task_folder
+from .checkpoint import is_checkpoint, read
 from .cli import _input, seed_list
 from .config import draw_seeds
 from .hosted_shard import RESULT, SCENE, scene_files, score
@@ -607,8 +608,15 @@ def _check_policy(bundle, task, policy, inputs):
             )
         return str(policy)
     policy = Path(policy)
-    if policy.suffix != ".py" or not policy.is_file():
-        raise ValueError(f"The policy is a .py file, oracle or nop, not {policy}")
+    if policy.suffix not in (".py", ".pt") or not policy.is_file():
+        raise ValueError(
+            f"The policy is a .py file, a policy.pt, oracle or nop, not {policy}"
+        )
+    if is_checkpoint(policy):
+        if inputs:
+            raise ValueError(f"{policy.name} takes no --input")
+        read(policy)
+        return policy
     try:
         ast.parse(policy.read_bytes(), str(policy))
     except (SyntaxError, ValueError) as error:

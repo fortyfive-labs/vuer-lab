@@ -11,6 +11,7 @@ from vuer_env import task_card
 from vuer_env.spaces import Dict, JointSpace, TwistSpace
 from vuer_env.wrappers import DeltaJointAction, DeltaPoseAction, Wrapper
 
+from .checkpoint import RUNS, is_checkpoint, refuse_other_spaces
 from .policy_process import PolicyProcess
 from .remote_policy import RemotePolicy
 
@@ -23,7 +24,7 @@ def is_agent(name) -> bool:
 
 
 def policy_for(env, policy) -> PolicyProcess:
-    """Turn a policy file or the name of an agent into a policy to run in ``env``.
+    """Turn a policy file, a ``policy.pt`` or the name of an agent into a policy for ``env``.
 
     Pass a ``PolicyProcess`` to set its inputs or time limits. What it does not name,
     the environment gives, see ``RobotIO.policy_inputs``. Reset ``env`` first: ``nop``
@@ -38,6 +39,10 @@ def policy_for(env, policy) -> PolicyProcess:
     policy, name = copy(policy), str(policy.file)
     if name == "nop":
         policy.file, policy.inputs = NOP, {"action": stay_action(env)}
+        return policy
+    if is_checkpoint(name):
+        refuse_other_spaces(env, policy)
+        policy.file, policy.inputs = RUNS, {"checkpoint": Path(name)}
         return policy
     if is_agent(name):
         policy.file = solution(env, name.partition(":")[2] or None)

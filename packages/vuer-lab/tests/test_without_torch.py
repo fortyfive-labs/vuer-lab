@@ -12,7 +12,7 @@ from test_ledger import LIFT, STORED, Tasks
 
 import vuer_lab
 
-TRAINS = {"_torch", "algorithms", "algorithms.ppo", "networks"}
+TRAINS = {"_torch", "algorithms", "algorithms.ppo", "checkpoint_policy", "networks"}
 TRAINS |= {"resume", "rl", "rollout", "training"}
 NO_TORCH = """
 import sys
@@ -82,6 +82,14 @@ class WithoutTorch(Tasks):
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertIn("pip install 'vuer-lab[train]'", done.stderr)
                 self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_trained_policy_says_what_to_install(self):
+        from test_checkpoint import describe
+
+        describe(self.root / "policy.pt", self.open())
+        text = self.lab("evaluate", self.root / "policy.pt", code=2)
+        self.assertIn("pip install 'vuer-lab[train]'", text)
+        self.assertNotIn("Traceback", text)
 
     @unittest.skipUnless(find_spec("torch"), "install vuer-lab[train]")
     def test_what_moved_is_still_found(self):

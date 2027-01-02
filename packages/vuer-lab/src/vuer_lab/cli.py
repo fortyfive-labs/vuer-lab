@@ -194,6 +194,7 @@ def _sigterm_ends_the_run():
 def evaluate_task(args):
     """Run ``evaluate``: one policy, judged and stored."""
     from .bundles import task_env, task_name
+    from .checkpoint import is_checkpoint
     from .policy_process import PolicyProcess
     from .remote_policy import RemotePolicy
     from .runs import run_evaluation
@@ -203,11 +204,12 @@ def evaluate_task(args):
         if args.input:
             raise ValueError("Give --input to vuer-lab act, where the policy runs")
         policy = RemotePolicy(args.policy)
-    elif _runs_apart(args.policy):
+    elif _runs_apart(args.policy) or is_checkpoint(args.policy):
         policy = PolicyProcess(args.policy, inputs=dict(args.input))
     else:
         raise ValueError(
-            "evaluate takes a .py policy file, a wss:// address, nop, oracle or oracle:NAME"
+            "evaluate takes a .py policy file, a policy.pt, a wss:// address, nop, oracle "
+            "or oracle:NAME"
         )
     context = read_object(args.versions) if args.versions else {}
     title = None
@@ -452,8 +454,9 @@ def main(argv=None):
     evaluate.add_argument(
         "policy",
         type=_policy,
-        help="a .py policy file, nop, oracle or oracle:NAME, or the wss:// address of "
-        "vuer-lab act on another machine, with its token in $VUER_ENV_TOKEN",
+        help="a .py policy file, the policy.pt of vuer-lab train, nop, oracle or "
+        "oracle:NAME, or the wss:// address of vuer-lab act on another machine, with its "
+        "token in $VUER_ENV_TOKEN",
     )
     evaluate.add_argument(
         "--out",
