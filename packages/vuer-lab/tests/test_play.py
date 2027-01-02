@@ -1,5 +1,7 @@
 """Load an environment and a policy, then ``unroll`` and ``evaluate``."""
 
+import contextlib
+import io
 import json
 import shutil
 import tempfile
@@ -183,6 +185,61 @@ class Play(Bundles):
             evaluate(env, "nop", [])
         with self.assertRaisesRegex(ValueError, "exists"):
             unroll(env, "nop", record=self.root)
+
+
+MUJOCO = """
+        import mujoco as mj
+
+        self.model = mj.MjModel.from_xml_string(
+            "<mujoco><worldbody><body><joint name='lift' type='slide'/>"
+            "<geom type='sphere' size='.02'/></body></worldbody></mujoco>"
+        )
+        self.data = mj.MjData(self.model)
+"""
+
+
+@unittest.skipUnless(
+    find_spec("mujoco") and find_spec("pyarrow"), "install mujoco and vuer-lab[record]"
+)
+class Recorded(Bundles):
+    """One episode of a MuJoCo scene, kept as files."""
+
+    def setUp(self):
+        super().setUp()
+        env = self.root / "envs/bench/env.py"
+        text = env.read_text().replace(
+            "        self.robot = self\n", "        self.robot = self\n" + MUJOCO
+        )
+        text = text.replace("        pass\n", "        self.data.time += 0.01\n")
+        env.write_text(text)
+        self.to = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_record_is_an_option_of_unroll(self):
+        from vuer_lab.record import Recording
+
+        env = Env.load(self.root, task="cube-lift")
+        policy = Policy.load(self.root)
+        trial = unroll(env, policy, {"seed": 3}, record=self.to / "new", robot="bot")
+        self.assertEqual(trial["verdict"], "passed")
+        saved = Recording.open(trial["recording"])
+        self.assertEqual(len(saved), 6)
+        self.assertEqual(saved.columns["/robots/bot/ctrl"][0].tolist(), [0.9])
+        about = saved.metadata
+        self.assertEqual((about["task"], about["seed"]), ("cube-lift", 3))
+
+    def test_the_command_records_too(self):
+        from vuer_lab.cli import main
+
+        said = io.StringIO()
+        words = ["--bundle", str(self.root), "--task", "cube-lift", "unroll"]
+        policy = str(self.root / "policies/lift.py")
+        with contextlib.redirect_stdout(said):
+            main([*words, policy, "--seed", "4", "--output", str(self.to / "new")])
+        trial = json.loads(said.getvalue())
+        self.assertEqual((trial["verdict"], trial["start"]), ("failed", {"seed": 4}))
+        self.assertTrue((self.to / "new").is_dir())
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            main([*words, "nop"])
 
 
 @unittest.skipUnless(find_spec("dreamlake"), "install vuer-lab[hosted]")

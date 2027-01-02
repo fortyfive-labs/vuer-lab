@@ -96,9 +96,11 @@ class Subscription:
 
     def unread(self, events) -> bool:
         """Go on to the next event that is wanted, and say whether there is one."""
-        while self.at < len(events) and not self._wants(events[self.at]):
-            self.at += 1
-        return self.at < len(events)
+        at = self.at
+        while at < len(events) and not self._wants(events[at]):
+            at += 1
+        self.at = at  # at once: the thread of the simulator asks too
+        return at < len(events)
 
     def _wants(self, event):
         return (not self.event_types or event["event_type"] in self.event_types) and (
@@ -126,7 +128,9 @@ class AgenticEnv:
         self._realtime, self._max_calls = realtime, max_calls
         self._thread = thread or ThreadPoolExecutor(1, thread_name_prefix="simulation")
         self._limit, self._steps = episode_steps(opened), 0
-        self.step_s = step_seconds(opened)
+        if (step_s := step_seconds(opened)) is None:
+            raise ValueError("An agent needs an environment that says its rate_hz")
+        self.step_s = step_s
         self.action_space = opened.action_space
         self.observation = self.instruction = None
         self.calls, self.events, self.over = [], [], False
