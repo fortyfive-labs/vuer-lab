@@ -2,21 +2,60 @@
 
 # unroll and agentic.unroll
 
-This page needs `vuer-lab` 0.7.0 and version 21 of Coffee Pick. In versions 19 and 20 of Coffee Pick, a tool returns before the robot is done, unless you pass `wait=True`.
+This page needs `vuer-lab` 0.7.0 and version 22 of Coffee Pick.
 
 `unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
 
 ## Install
 
-You need the command `dl` with a login, and the packages that the bundle lists:
+You need Linux, the command `dl` with a login, and the packages that the bundle lists:
 
 ```sh
-dl bundle pull fortyfive/coffee-pick@21 -o coffee
+dl bundle pull fortyfive/coffee-pick@22 -o coffee
 uv venv --python 3.12
 uv pip install -r coffee/requirements.txt "vuer-lab[agentic]"
 ```
 
+A graphics card is faster, but you do not need one. Without it, install the drivers that do its work on the processor. On Ubuntu or Debian:
+
+```sh
+sudo apt install mesa-vulkan-drivers libegl1 libgl1
+```
+
 If a package is missing later, the error names it and the file that lists it.
+
+## First try
+
+A robot pours milk into a cup of coffee. Then the agent takes a picture.
+
+```python
+import asyncio
+from pathlib import Path
+
+from vuer_lab import Env, agentic
+
+env = Env.load("fortyfive/coffee-pick@22", task="milk")
+
+
+async def pour(tools, instruction):
+    await tools.RunSkill(skill_id="milk")
+    return await tools.Observe(modalities=["rgb"])
+
+
+trial = asyncio.run(agentic.unroll(env, agent=pour))
+print(trial["verdict"], round(trial["results"]["milk_in_mug_ml"]), "ml")
+Path("milk.png").write_bytes(trial["agent"]["rgb"].png)
+```
+
+```text
+passed 44 ml
+```
+
+![The pitcher is back beside the plate, and the glass mug holds coffee with milk.](https://vuer-lab.dreamlake.ai/examples/coffee-milk.jpg)
+
+This took 12 seconds with a graphics card, 30 seconds on 8 processor cores and 52 seconds on 4. The first time, the bundle is downloaded too.
+
+The task `milk` is only the first part. The rest of this page uses `serve`, the whole cup with sugar and stirring. Without a graphics card, one trial of it takes 2 to 3 minutes.
 
 ## With a policy
 
@@ -25,8 +64,8 @@ The policy gets one observation and gives one action, at every step.
 ```python
 from vuer_lab import Env, Policy, evaluate, unroll
 
-env = Env.load("fortyfive/coffee-pick@21")
-policy = Policy.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
+policy = Policy.load("fortyfive/coffee-pick@22")
 
 # one trial
 trial = unroll(env, policy, {"mug_offset": 0.12})
@@ -53,7 +92,7 @@ import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
 
 
 async def serve(tools, instruction):
@@ -84,7 +123,7 @@ import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
 
 
 async def careful(tools, instruction):
@@ -117,7 +156,7 @@ import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
 
 
 async def watch(tools, instruction):
@@ -151,7 +190,7 @@ import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
 trial = asyncio.run(
     agentic.unroll(
         env,
@@ -227,8 +266,8 @@ All four functions take `on`, a run config or a YAML file with one. Each start b
 from dreamlake.lakeshore import RunConfig
 from vuer_lab import Env, Policy, evaluate
 
-env = Env.load("fortyfive/coffee-pick@21")
-policy = Policy.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
+policy = Policy.load("fortyfive/coffee-pick@22")
 starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
 
 large = RunConfig(
@@ -250,8 +289,8 @@ All four functions take `log`, the run of an open experiment. Without it, nothin
 from dreamlake import Experiment
 from vuer_lab import Env, Policy, unroll
 
-env = Env.load("fortyfive/coffee-pick@21")
-policy = Policy.load("fortyfive/coffee-pick@21")
+env = Env.load("fortyfive/coffee-pick@22", task="serve")
+policy = Policy.load("fortyfive/coffee-pick@22")
 with Experiment("my-team/my-project/first-try", dash_url=True).run as run:
     unroll(env, policy, {"mug_offset": 0.12}, log=run)
 ```
