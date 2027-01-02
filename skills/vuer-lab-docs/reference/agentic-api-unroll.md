@@ -163,6 +163,23 @@ def setup(ctx):
 
 `ctx` has `observation`, `action`, `action_space`, `time_s`, `step_s`, `instruction` and `folder`. It starts a motion with `start`, sends an event with `emit`, and calls a function after each step with `every_step`. A tool sees only what a policy may see.
 
+**A tool can also answer with a picture.** Put an `Image` in the answer. A model sees it after the text, and the trial keeps it in `calls`, with its PNG file in `.png`.
+
+```python
+from vuer_lab.agentic import Image
+
+
+def setup(ctx):
+    async def Look() -> dict:
+        """A picture of the table."""
+        pixels = await ctx.render()  # height x width x 3 bytes
+        return {"time_s": ctx.time_s, "picture": Image(pixels)}
+
+    return {"Look": Look}
+```
+
+`ctx.render(...)` calls `render(...)` of the scene, so it works where the environment has one. The time that the computer needs for the picture does not count as thinking. To write a trial as JSON, use `json.dumps(trial, default=str)`: each picture becomes its name, such as `image-3.png`.
+
 Every environment with tools also has these five:
 
 | Tool | What it does |
@@ -211,7 +228,7 @@ with Experiment("my-team/my-project/first-try", dash_url=True).run as run:
 
 - `dash_url=True` sends the run to DreamLake. Without it, `Experiment` only writes to the folder `.dreamlake` here.
 - `unroll` logs the curves of the score and the verdict.
-- `agentic.unroll` also logs every tool call with its answer.
+- `agentic.unroll` also logs every tool call with its answer, and keeps the pictures in the folder `images`.
 - `evaluate` logs one row for each start. With `dash="my-team/my-project"`, each start gets a run of its own.
 
 `unroll` can also keep the motion: `record="trial-01"` writes a recording to a new folder. This works for MuJoCo scenes whose actions are joint positions.
