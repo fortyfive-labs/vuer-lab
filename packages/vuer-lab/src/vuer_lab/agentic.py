@@ -18,16 +18,19 @@ Tools come from ``setup`` functions: one in ``tools.py`` of the environment, and
             while distance(ctx.observation, target) > 0.01:
                 yield toward(ctx.observation, target)
 
-        async def Reach(*, target: list[float], wait: bool = False) -> dict:
+        async def Reach(*, target: list[float], wait: bool = True) -> dict:
             \"\"\"Move the hand to a point, in metres.\"\"\"
             return await ctx.start(reach(target), name="reach", wait=wait)
 
         return {"Reach": Reach}
 
-A call that starts a motion answers at once with a receipt, and the motion goes on. The
-agent reads ``WaitForEvents`` or ``GetExecution`` to learn how it ends, and may cancel it or
-replace it by another motion. With ``wait=True`` the same call answers when the motion is
-over. Simulated time goes on while the agent thinks (``realtime=True``), or it stands still.
+A call that starts a motion answers when the motion is over. To act in the meantime, an agent
+puts the call in a task of asyncio. If it cancels the task, the robot stops. A newer motion
+takes the place of one that still runs.
+
+With ``wait=False`` the same call answers at once with a receipt, and the motion goes on.
+The agent reads ``WaitForEvents`` or ``GetExecution`` to learn how it ends, and may cancel it
+with ``CancelExecution``. A model needs this, because it has no asyncio. Simulated time goes on while the agent thinks (``realtime=True``), or it stands still.
 """
 
 import asyncio
@@ -125,7 +128,8 @@ class AgenticEnv:
     - ``observation``: what a policy may see, and ``action``, the last command
     - ``time_s``, ``step_s`` and ``action_space``
     - ``folder``: the files of the bundle, and ``instruction``, the text of the task
-    - ``await start(motion, name=..., wait=...)``: let a generator of actions move the robot
+    - ``await start(motion, name=..., wait=...)``: let a generator of actions move the robot,
+      and wait until it is done
     - ``emit(event_type, ...)``: tell the agent something
     - ``every_step(function)``: call it after each step, for example to emit an event
     """
@@ -157,17 +161,28 @@ class AgenticEnv:
         """Simulated time since the reset."""
         return round(self.steps * self.step_s, 6)
 
-    async def start(self, motion, *, name: str, wait: bool = False) -> dict:
-        """Let a motion have the robot, and return its receipt: at once, or when it is over.
+    async def start(self, motion, *, name: str, wait: bool = True) -> dict:
+        """Let a motion have the robot, and return its receipt when it is over, or at once.
 
         ``motion`` is a generator. It gives one action for each step and reads
         ``observation`` in between. What it returns is the ``output``. It raises
         ``ToolError`` if it cannot go on. A motion that is still running is replaced.
+        Whoever cancels this call stops the motion.
         """
-        execution = await self._in_thread(self._begin, motion, name)
-        if wait:
-            await self._until(lambda: execution.status != RUNNING)
+        begun = asyncio.ensure_future(self._in_thread(self._begin, motion, name))
+        try:
+            execution = await asyncio.shield(begun)
+            if wait:
+                await self._until(lambda: execution.status != RUNNING)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):  # it may never have begun
+                await self._cancel(await begun)
+            raise
         return execution.receipt()
+
+    async def _cancel(self, execution):
+        why = "The agent cancelled it"
+        await self._in_thread(self._end, execution, "cancelled", why)
 
     def emit(self, event_type: str, *, source: str = "environment", **payload) -> None:
         """Tell the agent about something that happened."""
@@ -241,9 +256,7 @@ class AgenticEnv:
     async def CancelExecution(self, *, execution_id: str) -> dict:
         """Stop a motion. The robot holds its last command."""
         execution = self._execution(execution_id)
-        await self._in_thread(
-            self._end, execution, "cancelled", "The agent cancelled it"
-        )
+        await self._cancel(execution)
         return execution.receipt()
 
     def _execution(self, name):
@@ -464,7 +477,7 @@ class AgenticEnv:
                     raise
                 raise ToolError(str(error)) from error  # wrong arguments
             except asyncio.CancelledError:
-                record["error"] = "The agent did not wait for the answer"
+                record["error"] = "The agent cancelled the call"
                 raise
             except Exception as error:
                 record["error"], self.fault = str(error), error
