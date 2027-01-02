@@ -51,14 +51,19 @@ def _decide_apart(env, policy: PolicyProcess | RemotePolicy, observation):
     return action
 
 
-def run_seed(env, act: Callable, seed: int, max_steps: int) -> dict:
+def run_seed(
+    env, act: Callable, seed: int, max_steps: int, *, options: Mapping | None = None
+) -> dict:
     """Run one episode until it terminates, truncates, or uses ``max_steps``.
+
+    ``options`` are for the reset. Which ones there are, the environment decides.
 
     A policy file, an agent, a ``PolicyProcess`` or a ``RemotePolicy`` starts anew after
     the reset. If it fails, the episode counts as failed and has an ``error``.
     """
     apart = isinstance(act, (str, Path, PolicyProcess, RemotePolicy))
-    observation, _ = env.reset(seed=seed)
+    options = {} if options is None else {"options": dict(options)}
+    observation, _ = env.reset(seed=seed, **options)
     if apart:
         act = policy_for(env, act)
     total, length, terminated, truncated, error = 0.0, 0, False, False, None
@@ -76,15 +81,24 @@ def run_seed(env, act: Callable, seed: int, max_steps: int) -> dict:
     if not isfinite(total):
         raise ValueError(f"The episode for seed {seed} has a non-finite return")
     ended = bool(terminated or truncated)
-    result = {
+    return {
         "seed": seed,
         "return": total,
         "length": length,
         "terminated": bool(terminated),
         "truncated": bool(truncated),
         "step_capped": not ended and error is None,
-        "success": _verdict(env, info) if ended else None,
+        **judge(env, info if ended else None, error),
     }
+
+
+def judge(env, info: Mapping | None, error: str | None = None) -> dict:
+    """The verdict on an episode that is over. ``info`` is from the step that ended it, or
+    ``None`` if none did.
+
+    An ``error`` is why whoever controlled the robot could not go on. It fails the episode.
+    """
+    result = {"success": None if info is None else _verdict(env, info)}
     if error is not None:
         result |= {"success": False, "error": error}
     if scoring := getattr(getattr(env, "unwrapped", env), "scoring", None):

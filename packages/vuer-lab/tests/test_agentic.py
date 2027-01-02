@@ -1,0 +1,387 @@
+"""An agent in an environment: tools, motions, events, time and the verdict."""
+
+import asyncio
+import time
+import unittest
+from importlib.util import find_spec
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from test_play import Bundles
+
+from vuer_lab import Env, agentic
+
+TOOLS = '''
+from vuer_lab.agentic import ToolError
+
+
+def setup(ctx):
+    def rise(to, steps):
+        begin = ctx.action[0] if ctx.action is not None else 0.0
+        for i in range(1, steps + 1):
+            yield [begin + (to - begin) * i / steps]
+        return {"at": to}
+
+    def stuck():
+        yield [0.1]
+        raise ToolError("stuck")
+
+    def broken():
+        yield [0.1]
+        raise RuntimeError("a bug in the tool")
+
+    told = []
+
+    def watch():
+        if ctx.action[0] > 0.5 and not told:
+            told.append(True)
+            ctx.emit("StateChanged", source="cube", high=True)
+
+    ctx.every_step(watch)
+
+    async def Rise(*, to: float, steps: int = 20, wait: bool = False) -> dict:
+        """Move the cube to a height."""
+        if not 0 <= to <= 1:
+            raise ToolError("Give a height from 0 to 1")
+        return await ctx.start(rise(to, steps), name="Rise", wait=wait)
+
+    async def Stuck(*, wait: bool = False) -> dict:
+        """Fails after one step."""
+        return await ctx.start(stuck(), name="Stuck", wait=wait)
+
+    async def Broken() -> dict:
+        """Has a bug."""
+        return await ctx.start(broken(), name="Broken", wait=True)
+
+    return {"Rise": Rise, "Stuck": Stuck, "Broken": Broken}
+'''
+
+
+class Agentic(Bundles):
+    def setUp(self):
+        super().setUp()
+        env = self.root / "envs/bench/env.py"
+        env.write_text(env.read_text().replace("episode_steps=5", "episode_steps=100"))
+        self.write("envs/bench/tools.py", TOOLS)
+        self.env = Env.load(self.root, task="cube-lift")
+
+    def run_agent(self, agent, **options):
+        options = {"realtime": False} | options
+        return asyncio.run(agentic.unroll(self.env, agent=agent, **options))
+
+    def test_the_sync_pattern(self):
+        async def agent(tools, instruction):
+            self.assertEqual(instruction, "Lift the cube.")
+            done = await tools.Rise(to=0.9, wait=True)
+            self.assertEqual(
+                (done["status"], done["output"]), ("succeeded", {"at": 0.9})
+            )
+            self.assertEqual(done["time_s"], [0.0, 0.2])
+            return "lifted"
+
+        trial = self.run_agent(agent)
+        self.assertEqual((trial["verdict"], trial["length"]), ("passed", 100))
+        self.assertEqual(trial["agent"], "lifted")
+        (call,) = trial["calls"]
+        self.assertEqual((call["tool"], call["time_s"]), ("Rise", [0.0, 0.2]))
+
+    def test_the_async_pattern(self):
+        async def agent(tools, instruction):
+            motion = await tools.Rise(to=0.9, steps=50)
+            self.assertEqual(
+                (motion["status"], motion["time_s"]), ("running", [0.0, None])
+            )
+            news = await tools.WaitForEvents()
+            (event,) = news["events"]
+            self.assertEqual(
+                (event["event_type"], event["source_id"]), ("StateChanged", "cube")
+            )
+            state = await tools.GetExecution(execution_id=motion["execution_id"])
+            self.assertEqual(state["status"], "running")
+            ended = await tools.CancelExecution(execution_id=motion["execution_id"])
+            self.assertEqual(ended["status"], "cancelled")
+            self.assertAlmostEqual(ended["time_s"][1], event["time_s"])
+
+        trial = self.run_agent(agent)
+        self.assertEqual(trial["verdict"], "passed")  # the cube stays where it was
+        self.assertEqual(
+            [event["event_type"] for event in trial["events"]],
+            ["StateChanged", "SkillCancelled", "EpisodeEnded"],
+        )
+
+    def test_a_newer_motion_takes_the_place_of_a_running_one(self):
+        async def agent(tools, instruction):
+            first = await tools.Rise(to=0.9, steps=50)
+            await tools.WaitForEvents(timeout_s=0.1)
+            await tools.Rise(to=0.2, wait=True)
+            first = await tools.GetExecution(execution_id=first["execution_id"])
+            self.assertEqual(
+                (first["status"], first["reason"]), ("cancelled", "Rise took its place")
+            )
+
+        self.assertEqual(self.run_agent(agent)["verdict"], "failed")
+
+    def test_events_can_be_chosen_and_read_again(self):
+        async def agent(tools, instruction):
+            name = await tools.Subscribe(event_types=["SkillFailed"])
+            await tools.Rise(to=0.9, wait=True)
+            await tools.Stuck(wait=True)
+            news = await tools.WaitForEvents(subscription_id=name)
+            (event,) = news["events"]
+            self.assertEqual((event["source_id"], event["reason"]), ("Stuck", "stuck"))
+            await tools.Unsubscribe(subscription_id=name)
+            with self.assertRaisesRegex(agentic.ToolError, "no subscription"):
+                await tools.WaitForEvents(subscription_id=name)
+            every = await tools.WaitForEvents(max_events=2)
+            self.assertEqual([e["event_id"] for e in every["events"]], ["1", "2"])
+            later = await tools.WaitForEvents()
+            self.assertEqual([e["event_id"] for e in later["events"]], ["3"])
+            again = await tools.WaitForEvents(after_event_id="1")
+            self.assertEqual([e["event_id"] for e in again["events"]], ["2", "3"])
+            before = again["time_s"]
+            nothing = await tools.WaitForEvents(timeout_s=0.1)
+            self.assertEqual(nothing["events"], [])
+            self.assertAlmostEqual(nothing["time_s"] - before, 0.1)
+
+        self.assertNotIn("error", self.run_agent(agent))
+
+    def test_a_wrong_call_is_an_answer_and_no_end(self):
+        async def agent(tools, instruction):
+            for wrong in ({"to": 2.0}, {"height": 1.0}, {}):
+                with self.assertRaises(agentic.ToolError):
+                    await tools.Rise(**wrong)
+            with self.assertRaisesRegex(agentic.ToolError, "no execution"):
+                await tools.GetExecution(execution_id="execution-9")
+            await tools.Rise(to=0.9, wait=True)
+
+        trial = self.run_agent(agent)
+        self.assertEqual(trial["verdict"], "passed")
+        self.assertEqual(sum("error" in call for call in trial["calls"]), 4)
+
+    def test_the_episode_ends_while_the_agent_waits(self):
+        async def agent(tools, instruction):
+            cut = await tools.Rise(to=0.9, steps=500, wait=True)
+            self.assertEqual(
+                (cut["status"], cut["reason"]), ("failed", "The episode is over")
+            )
+            with self.assertRaisesRegex(agentic.ToolError, "is over"):
+                await tools.Rise(to=0.9)
+
+        self.assertEqual(self.run_agent(agent)["length"], 100)
+
+    def test_an_agent_that_breaks_fails_the_trial(self):
+        async def agent(tools, instruction):
+            await tools.Rise(to=0.9, wait=True)
+            raise KeyError("mug")
+
+        trial = self.run_agent(agent)
+        self.assertEqual((trial["verdict"], trial["length"]), ("failed", 20))
+        self.assertEqual(trial["error"], "KeyError: 'mug'")
+
+    def test_a_tool_that_breaks_is_no_result(self):
+        async def agent(tools, instruction):
+            try:
+                await tools.Broken()
+            except RuntimeError:
+                pass  # an agent cannot hide it
+
+        with self.assertRaisesRegex(RuntimeError, "broke") as caught:
+            self.run_agent(agent)
+        self.assertIn("a bug in the tool", str(caught.exception.__cause__))
+
+    def test_too_many_calls(self):
+        async def agent(tools, instruction):
+            while True:
+                await tools.GetExecution(execution_id="execution-1")
+
+        async def patient(tools, instruction):
+            for _ in range(9):
+                try:
+                    await tools.WaitForEvents(timeout_s=0)
+                except agentic.ToolError as error:
+                    self.assertIn("allows 5 calls", str(error))
+
+        self.assertIn("ToolError", self.run_agent(agent, max_calls=5)["error"])
+        self.assertEqual(len(self.run_agent(patient, max_calls=5)["calls"]), 5)
+
+    def test_time_goes_on_while_the_agent_thinks(self):
+        async def agent(tools, instruction):
+            motion = await tools.Rise(to=0.9, steps=10)
+            await asyncio.sleep(0.3)
+            state = await tools.GetExecution(execution_id=motion["execution_id"])
+            return state["status"]
+
+        running = self.run_agent(agent, realtime=True)
+        self.assertEqual(running["agent"], "succeeded")
+        self.assertGreaterEqual(running["calls"][1]["time_s"][0], 0.3)
+        self.assertLess(running["calls"][1]["time_s"][0], 0.6)
+        standing = self.run_agent(agent)
+        self.assertEqual(standing["agent"], "running")
+        self.assertEqual(standing["calls"][1]["time_s"][0], 0.0)
+
+    def test_a_wait_takes_as_long_as_for_the_robot(self):
+        async def agent(tools, instruction):
+            began = time.monotonic()
+            await tools.Rise(to=0.9, steps=40, wait=True)
+            return time.monotonic() - began
+
+        self.assertGreater(self.run_agent(agent, realtime=True)["agent"], 0.35)
+        self.assertLess(self.run_agent(agent)["agent"], 0.3)
+
+    def test_many_trials_at_once(self):
+        at_work, most = 0, 0
+
+        async def agent(tools, instruction):
+            nonlocal at_work, most
+            at_work += 1
+            most = max(most, at_work)
+            await asyncio.sleep(0.05)
+            await tools.Rise(to=0.9, wait=True)
+            at_work -= 1
+
+        starts = [{"seed": seed} for seed in range(5)]
+        trials = asyncio.run(
+            agentic.evaluate(
+                self.env, agent=agent, starts=starts, realtime=False, at_once=2
+            )
+        )
+        self.assertEqual([trial["start"] for trial in trials], starts)
+        self.assertEqual({trial["verdict"] for trial in trials}, {"passed"})
+        self.assertEqual(most, 2)
+
+    def test_tools_of_a_harness(self):
+        class Notes:
+            """Tools with a state, as an object."""
+
+            def __init__(self, ctx):
+                self._ctx, self._notes = ctx, []
+
+            async def TakeNote(self, *, text: str) -> int:
+                """Write something down."""
+                self._notes.append((self._ctx.time_s, text))
+                return len(self._notes)
+
+        async def harness(model, instruction, tools):
+            await tools.Rise(to=0.9, wait=True)
+            return {"model": model, "notes": await tools.TakeNote(text="up")}
+
+        trial = asyncio.run(
+            agentic.unroll(
+                self.env, model="m", harness=harness, tools=Notes, realtime=False
+            )
+        )
+        self.assertEqual(trial["agent"], {"model": "m", "notes": 1})
+
+        async def nothing(tools, instruction):
+            pass
+
+        with self.assertRaisesRegex(
+            ValueError, "Two setup functions bring a tool TakeNote"
+        ):
+            self.run_agent(nothing, tools=[Notes, Notes])
+
+        def loose(ctx):
+            async def Say(text):
+                pass
+
+            return {"Say": Say}
+
+        with self.assertRaisesRegex(TypeError, "keywords only"):
+            self.run_agent(nothing, tools=loose)
+
+    def test_a_harness_that_cannot_run_is_no_result(self):
+        async def harness(model, instruction, tools):
+            raise RuntimeError("no login")
+
+        with self.assertRaisesRegex(RuntimeError, "no login"):
+            asyncio.run(agentic.unroll(self.env, model="m", harness=harness))
+
+    def test_who_acts(self):
+        async def agent(tools, instruction):
+            pass
+
+        for wrong in (
+            {},
+            {"model": "m"},
+            {"harness": agent},
+            {"agent": agent, "model": "m"},
+            {"agent": agent, "harness": agent},
+        ):
+            with (
+                self.subTest(wrong),
+                self.assertRaisesRegex(TypeError, "either agent, or model"),
+            ):
+                asyncio.run(agentic.unroll(self.env, **wrong))
+        with self.assertRaisesRegex(ValueError, "Choose from: claude-code"):
+            asyncio.run(agentic.unroll(self.env, model="m", harness="codex"))
+
+    def test_an_environment_without_tools(self):
+        (self.root / "envs/bench/tools.py").unlink()
+
+        async def agent(tools, instruction):
+            pass
+
+        with self.assertRaisesRegex(ValueError, "no tools.py"):
+            self.run_agent(agent)
+
+    def test_nothing_of_the_simulator_reaches_the_tools(self):
+        seen = {}
+
+        def setup(ctx):
+            seen.update({n: getattr(ctx, n) for n in dir(ctx) if not n.startswith("_")})
+            return {}
+
+        async def agent(tools, instruction):
+            pass
+
+        self.run_agent(agent, tools=setup)
+        self.assertIsNone(seen["fault"])
+        for name in ("env", "scene", "verdict", "opened"):
+            self.assertNotIn(name, seen)
+
+
+@unittest.skipUnless(find_spec("mcp"), "install vuer-lab[agentic]")
+class Served(unittest.TestCase):
+    def test_a_harness_gets_the_tools_over_mcp(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        from vuer_lab.harnesses import served
+
+        async def Reach(*, target: list[float], wait: bool = False) -> dict:
+            """Move the hand."""
+            if len(target) != 3:
+                raise agentic.ToolError("Give three numbers")
+            return {"status": "running"}
+
+        async def ask():
+            async with (
+                served(SimpleNamespace(Reach=Reach)) as url,
+                streamablehttp_client(url) as (reads, writes, _),
+                ClientSession(reads, writes) as session,
+            ):
+                await session.initialize()
+                (tool,) = (await session.list_tools()).tools
+                good = await session.call_tool("Reach", {"target": [1, 2, 3]})
+                bad = await session.call_tool("Reach", {"target": []})
+                return tool, good, bad
+
+        tool, good, bad = asyncio.run(ask())
+        self.assertEqual((tool.name, tool.description), ("Reach", "Move the hand."))
+        self.assertEqual(tool.inputSchema["required"], ["target"])
+        self.assertIn("running", good.content[0].text)
+        self.assertTrue(bad.isError)
+        self.assertIn("Give three numbers", bad.content[0].text)
+
+    def test_claude_code_must_be_there(self):
+        from vuer_lab import harnesses
+
+        with (
+            patch.object(harnesses.shutil, "which", lambda name: None),
+            self.assertRaisesRegex(RuntimeError, "needs the command `claude`"),
+        ):
+            asyncio.run(harnesses.claude_code("m", "Lift.", SimpleNamespace()))
+
+
+if __name__ == "__main__":
+    unittest.main()

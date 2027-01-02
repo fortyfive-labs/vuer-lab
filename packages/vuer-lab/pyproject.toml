@@ -28,6 +28,8 @@ record = ["pyarrow>=14", "PyYAML>=6,<7"]
 # Stores the ledger of `vuer-lab test`.
 eval = ["dreamlake-eval>=0.3,<0.4", "blake3>=1,<2"]
 dash = ["dreamlake>=0.46.2,<1"]
+# Gives the tools of `vuer_lab.agentic` to a harness such as Claude Code.
+agentic = ["mcp>=1.10,<2"]
 # What `dl bundle run` needs on the computer where it is typed.
 hosted = ["vuer-lab[eval]", "dreamlake-lakeshore>=0.13,<0.14", "PyYAML>=6,<7"]
 

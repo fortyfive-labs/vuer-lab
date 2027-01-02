@@ -156,6 +156,78 @@ def start_run(run, config, algorithm):
     run.logs.info("Vuer Lab training started")
 
 
+def log_trial(run, trial, curves):
+    """Log a trial of ``unroll`` to an open run: its verdict, its curves, and for an agent
+    every call of a tool."""
+    run.params.set(
+        verdict=trial["verdict"],
+        reason=trial["reason"] or "",
+        length=trial["length"],
+        **{f"start.{name}": value for name, value in trial["start"].items()},
+    )
+    if curves.columns and not run.files().list(".dreamrc"):  # yours stays
+        _chart(run, curves)
+    _log_curves(run, curves)
+    for call in trial.get("calls", ()):
+        given = ", ".join(
+            f"{name}={value!r}" for name, value in call["arguments"].items()
+        )
+        said = call["error"] if "error" in call else call["answer"]
+        began, ended = call["time_s"]
+        run.logs.info(
+            f"{call['tool']}({given}) -> {json.dumps(said, default=str)}",
+            tool=call["tool"],
+            began_s=began,
+            ended_s=ended,
+            failed="error" in call,
+        )
+
+
+def log_trials(run, trials):
+    """Log an evaluation to one open run: a row for each trial, and how many passed."""
+    rows, passed = run.metrics("trials"), 0
+    for index, trial in enumerate(trials):
+        passed += trial["verdict"] == "passed"
+        numbers = {
+            f"start_{name}": value
+            for name, value in trial["start"].items()
+            if isinstance(value, (int, float))
+        }
+        own = {"trial": index, "passed": int(trial["verdict"] == "passed")}
+        rows.log(**numbers, **trial["results"] | own | {"length": trial["length"]})
+    run.params.set(
+        trials=len(trials),
+        passed=passed,
+        verdicts=[trial["verdict"] for trial in trials],
+        reasons=[trial["reason"] or "" for trial in trials],
+    )
+
+
+def _chart(run, curves):
+    """One chart for each curve of a trial."""
+    charts = [
+        {
+            "ctype": "line",
+            "section": "episode",
+            "title": metric,
+            "xKey": "steps.time_s",
+            "yKey": f"steps.{metric}",
+        }
+        for metric in curves.columns
+    ]
+    text = json.dumps({"charts": charts}, indent=2) + "\n"
+    run.files().save_text(text, to=".dreamrc")
+
+
+def _log_curves(run, curves):
+    steps = run.metrics("steps")
+    for step, row in enumerate(zip(*curves.columns.values(), strict=True)):
+        values = dict(zip(curves.columns, row, strict=True))
+        steps.log(time_s=round(step * curves.step_s, 6), **values)
+    if curves.results:
+        run.metrics("result").log(**curves.results)
+
+
 def dash_episodes(project, task, planned=None):
     """Return a function that saves one episode as one Dash run and returns its address.
 
@@ -173,7 +245,7 @@ def dash_episodes(project, task, planned=None):
     server = os.environ.get("DREAMLAKE_REMOTE", "https://api.dreamlake.ai")
 
     def save(evaluation, result, ledger):
-        name = f"seed-{result['seed']}"
+        name = result.get("name") or f"seed-{result['seed']}"
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):  # its banners
             experiment = Experiment(
                 prefix=f"{project}/{task}/{evaluation[:8]}/{name}",
@@ -190,27 +262,11 @@ def dash_episodes(project, task, planned=None):
                     reason=result["reason"] or "",
                     **{"evaluation.id": evaluation},
                     **({"evaluation.planned": planned} if planned else {}),
+                    **{f"start.{k}": v for k, v in result.get("start", {}).items()},
                     **origin(),
                 )
-                charts = [
-                    {
-                        "ctype": "line",
-                        "section": "episode",
-                        "title": metric,
-                        "xKey": "steps.time_s",
-                        "yKey": f"steps.{metric}",
-                    }
-                    for metric in ledger.columns
-                ]
-                run.files().save_text(
-                    json.dumps({"charts": charts}, indent=2) + "\n", to=".dreamrc"
-                )
-                steps = run.metrics("steps")
-                for step, row in enumerate(zip(*ledger.columns.values(), strict=True)):
-                    values = dict(zip(ledger.columns, row, strict=True))
-                    steps.log(time_s=round(step * ledger.step_s, 6), **values)
-                if ledger.results:
-                    run.metrics("result").log(**ledger.results)
+                _chart(run, ledger)
+                _log_curves(run, ledger)
             if not experiment.id:
                 raise RuntimeError(f"Dash gave no address for {name}")
         path = "/".join(quote(part, safe="") for part in (*parts[1:], experiment.id))

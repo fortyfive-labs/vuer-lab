@@ -45,9 +45,9 @@ class PolicyProcess:
     """Use as ``with PolicyProcess("policy.py") as policy: action = policy(observation)``.
 
     The file defines ``Policy``. It is built as ``Policy(**inputs)`` and then called
-    with one observation at a time. A ``Path`` in ``inputs`` is a file: the policy
-    gets a copy and receives the path of that copy. A ``mujoco.MjModel`` arrives as a
-    copy of the model. Other inputs arrive as data.
+    with one observation at a time. A ``Path`` in ``inputs`` is a file or a folder: the
+    policy gets a copy and receives the path of that copy. A ``mujoco.MjModel`` arrives
+    as a copy of the model. Other inputs arrive as data.
 
     ``load_s`` limits the time to import and build the policy, ``answer_s`` the time
     for each action. ``user`` is the numeric ID that the policy gets when the scorer
@@ -138,7 +138,7 @@ class PolicyProcess:
             copy = folder / "inputs" / key / name
             copy.parent.mkdir(parents=True)
             if kind == "files":
-                _copy(value, copy)
+                _copy_all(value, copy)
             else:
                 import mujoco
 
@@ -319,6 +319,16 @@ def _copy(source, target):
     if not source.is_file():
         raise FileNotFoundError(f"Expected a file at {source}")
     shutil.copyfile(source, target)
+
+
+def _copy_all(source, target):
+    """Copy a file, or a folder without what Python has compiled in it."""
+    if source.is_symlink() or not source.is_dir():
+        return _copy(source, target)
+    target.mkdir()
+    for item in source.iterdir():
+        if item.name != "__pycache__":
+            _copy_all(item, target / item.name)
 
 
 def _remove(folder):
