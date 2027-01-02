@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import test_open_env
 
 from vuer_lab import Env, Policy, compute, evaluate, loading, unroll
@@ -345,9 +346,11 @@ class Logged(unittest.TestCase):
     """What ``log=`` writes, on a run that only remembers."""
 
     def test_curves_verdict_and_calls(self):
+        from vuer_lab.agentic import Image
         from vuer_lab.dash import log_trial, log_trials
 
-        run = Run()
+        run, view = Run(), Image(np.zeros((2, 2, 3), np.uint8))
+        view.name = "image-1.png"
         trial = {
             "start": {"mug": 0.1},
             "verdict": "failed",
@@ -355,7 +358,12 @@ class Logged(unittest.TestCase):
             "length": 2,
             "results": {"spilled": 1.5},
             "calls": [
-                {"tool": "Look", "arguments": {}, "answer": {"a": 1}, "time_s": [0, 0]},
+                {
+                    "tool": "Look",
+                    "arguments": {},
+                    "answer": {"a": view},
+                    "time_s": [0, 0],
+                },
                 {"tool": "Go", "arguments": {"to": 1}, "error": "no", "time_s": [0, 1]},
             ],
         }
@@ -364,7 +372,10 @@ class Logged(unittest.TestCase):
         )
         log_trial(run, trial, curves)
         text = json.dumps(run.said, default=str)
-        for word in ("height", "mug_tipped", "spilled", "Look", "Go"):
+        self.assertIn(
+            ("run.files.save_blob", (view.png,), {"to": "image-1.png"}), run.said
+        )
+        for word in ("height", "mug_tipped", "spilled", "Look", "Go", "image-1.png"):
             self.assertIn(word, text)
         rows = Run()
         log_trials(rows, [trial, trial])

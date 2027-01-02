@@ -1,6 +1,9 @@
 """An agent in an environment: tools, motions, events, time and the verdict."""
 
 import asyncio
+import base64
+import json
+import pickle
 import signal
 import time
 import unittest
@@ -8,6 +11,7 @@ from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 from test_play import Bundles
 
 from vuer_lab import Env, agentic
@@ -56,6 +60,10 @@ def setup(ctx):
 
     return {"Rise": Rise, "Stuck": Stuck, "Broken": Broken}
 '''
+
+
+def grey(height, width):
+    return np.full((height, width, 3), 128, np.uint8)
 
 
 class Agentic(Bundles):
@@ -380,6 +388,58 @@ class Agentic(Bundles):
         began = self.run_agent(agent, realtime=True, tools=slow)["agent"]
         self.assertLess(began, 0.15)
 
+    def test_an_image_in_an_answer(self):
+        def camera(ctx):
+            async def Look(*, wide: int = 4) -> dict:
+                return {"at": ctx.time_s, "view": agentic.Image(grey(3, wide))}
+
+            return {"Look": Look}
+
+        async def agent(tools, instruction):
+            first = await tools.Look()
+            await tools.Look(wide=5)
+            return first["view"].size
+
+        trial = self.run_agent(agent, tools=camera)
+        self.assertEqual(trial["agent"], (4, 3))
+        answers = [call["answer"] for call in trial["calls"]]
+        plain, (image,) = agentic.without_images(answers[1])
+        self.assertEqual(plain, {"at": 0.0, "view": "image-2.png"})
+        self.assertEqual(json.loads(json.dumps(answers[1], default=str)), plain)
+        again = pickle.loads(pickle.dumps(image))
+        self.assertEqual((again.png, again.size), (image.png, (5, 3)))
+        self.assertTrue(again.png.startswith(b"\x89PNG"))
+        for wrong in (grey(3, 4)[..., 0], grey(3, 4) / 255):
+            with self.assertRaisesRegex(ValueError, "3 bytes"):
+                agentic.Image(wrong)
+
+    def test_a_picture_of_the_scene_is_not_thinking_time(self):
+        def render(size):
+            time.sleep(0.3)
+            return grey(*size)
+
+        def camera(ctx):
+            async def Look() -> dict:
+                if ctx.time_s > 0:
+                    scene(ctx).render = render
+                return {"view": agentic.Image(await ctx.render(size=(3, 4)))}
+
+            return {"Look": Look}
+
+        def scene(ctx):
+            return ctx._opened.unwrapped.scene
+
+        async def agent(tools, instruction):
+            with self.assertRaisesRegex(agentic.ToolError, "no pictures"):
+                await tools.Look()
+            await tools.Rise(to=0.9, steps=5, wait=True)
+            await tools.Look()
+            return (await tools.Rise(to=0.2, steps=5))["time_s"][0]
+
+        self.assertLess(
+            self.run_agent(agent, realtime=True, tools=camera)["agent"], 0.2
+        )
+
     def test_a_wait_takes_as_long_as_for_the_robot(self):
         async def agent(tools, instruction):
             began = time.monotonic()
@@ -515,24 +575,31 @@ class Served(unittest.TestCase):
                 raise agentic.ToolError("Give three numbers")
             return {"status": "running"}
 
+        async def Look() -> dict:
+            return {"at": 1, "view": agentic.Image(grey(3, 4))}
+
         async def ask():
             async with (
-                served(SimpleNamespace(Reach=Reach)) as url,
+                served(SimpleNamespace(Reach=Reach, Look=Look)) as url,
                 streamablehttp_client(url) as (reads, writes, _),
                 ClientSession(reads, writes) as session,
             ):
                 await session.initialize()
-                (tool,) = (await session.list_tools()).tools
+                tool, _ = (await session.list_tools()).tools
                 good = await session.call_tool("Reach", {"target": [1, 2, 3]})
                 bad = await session.call_tool("Reach", {"target": []})
-                return tool, good, bad
+                return tool, good, bad, await session.call_tool("Look", {})
 
-        tool, good, bad = asyncio.run(ask())
+        tool, good, bad, seen = asyncio.run(ask())
         self.assertEqual((tool.name, tool.description), ("Reach", "Move the hand."))
         self.assertEqual(tool.inputSchema["required"], ["target"])
         self.assertIn("running", good.content[0].text)
         self.assertTrue(bad.isError)
         self.assertIn("Give three numbers", bad.content[0].text)
+        text, image = seen.content
+        self.assertEqual(json.loads(text.text), {"at": 1, "view": "image"})
+        self.assertEqual((image.type, image.mimeType), ("image", "image/png"))
+        self.assertEqual(base64.b64decode(image.data), agentic.Image(grey(3, 4)).png)
 
     def test_one_server_ends_and_another_goes_on(self):
         """Trials that run at the same time have a server each, and end one by one."""

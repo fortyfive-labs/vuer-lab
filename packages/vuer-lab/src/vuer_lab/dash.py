@@ -158,7 +158,9 @@ def start_run(run, config, algorithm):
 
 def log_trial(run, trial, curves):
     """Log a trial of ``unroll`` to an open run: its verdict, its curves, and for an agent
-    every call of a tool."""
+    every call of a tool, with the images in the folder ``images``."""
+    from .agentic import without_images
+
     run.params.set(
         verdict=trial["verdict"],
         reason=trial["reason"] or "",
@@ -172,7 +174,9 @@ def log_trial(run, trial, curves):
         given = ", ".join(
             f"{name}={value!r}" for name, value in call["arguments"].items()
         )
-        said = call["error"] if "error" in call else call["answer"]
+        said, images = without_images(call.get("error", call.get("answer")))
+        for image in images:
+            run.files("images").save_blob(image.png, to=image.name)
         began, ended = call["time_s"]
         run.logs.info(
             f"{call['tool']}({given}) -> {json.dumps(said, default=str)}",

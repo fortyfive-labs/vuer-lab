@@ -7,13 +7,17 @@ task. Give one of these names, or your own function, as ``harness=``.
 """
 
 import asyncio
+import base64
 import contextlib
+import functools
 import json
 import os
 import shutil
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
+
+from .agentic import without_images
 
 ROLE = (
     "You control a robot with the tools of the server `robot`. Do the task, look at the "
@@ -79,6 +83,7 @@ async def served(tools):
     try:
         import uvicorn
         from mcp.server.fastmcp import FastMCP
+        from mcp.types import ImageContent, TextContent
     except ImportError as error:
         raise RuntimeError(
             "Install vuer-lab[agentic] to give tools to a harness"
@@ -92,9 +97,28 @@ async def served(tools):
         def capture_signals(self):
             yield
 
+    def seen(tool):
+        """The same tool. Its images come after the text, which has their names."""
+
+        @functools.wraps(tool)
+        async def call(**arguments):
+            answer, images = without_images(await tool(**arguments))
+            if not images:
+                return answer
+            files = (base64.b64encode(image.png).decode() for image in images)
+            return [
+                TextContent(type="text", text=json.dumps(answer)),
+                *(
+                    ImageContent(type="image", data=data, mimeType="image/png")
+                    for data in files
+                ),
+            ]
+
+        return call
+
     server = FastMCP("robot", log_level="WARNING")
     for name, tool in vars(tools).items():
-        server.add_tool(tool, name=name)
+        server.add_tool(seen(tool), name=name, structured_output=False)
     with socket.create_server(("127.0.0.1", 0)) as door:
         app = server.streamable_http_app()
         web = Server(
