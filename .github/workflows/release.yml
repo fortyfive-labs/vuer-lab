@@ -6,9 +6,9 @@
 # `pypi` environment (Trusted Publishing), so there is no token to keep. After
 # renaming one of them, change the publisher on PyPI too.
 #
-# The `pypi` environment on GitHub accepts only the branch `publish-production`
-# and asks a reviewer before each upload. Keep both rules: the checks below are
-# those of the pushed commit, and a commit can change them.
+# The `pypi` environment on GitHub accepts only the branch `publish-production`.
+# Upload starts automatically after the build and tests pass. Keep the branch
+# restriction because the pushed commit supplies the workflow itself.
 name: Release
 
 on:

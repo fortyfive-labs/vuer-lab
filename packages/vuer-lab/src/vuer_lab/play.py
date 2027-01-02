@@ -51,11 +51,12 @@ def unroll(
 ) -> dict:
     """Run one trial, and return its verdict and what was measured.
 
-    ``start`` supplies the reset seed and options. Choose a compute connection with
-    ``provider="namespace/connection"``, a queue with ``queue``, and resources with
-    ``config`` (a RunConfig, mapping or YAML file). A queue alone uses the selected
-    connection. For compatibility, ``provider`` or ``on`` can take the run config.
-    Omit all four options to run in this process.
+    ``start`` supplies the reset seed and options. Choose either a compute connection
+    with ``provider="namespace/connection"`` or a queue with ``queue="default"``.
+    Either accepts a separate ``config`` (a RunConfig, mapping or YAML file).
+    A queue uses the selected connection unless the config specifies one.
+    The ``on`` alias follows the same rules as ``provider``. Omit all placement
+    options to run in this process.
     ``log`` is an open experiment run that receives the curves and verdict.
     ``record`` names a new directory for the motion recording, with the robot
     named by ``robot``. There is no recording if the policy failed before acting.

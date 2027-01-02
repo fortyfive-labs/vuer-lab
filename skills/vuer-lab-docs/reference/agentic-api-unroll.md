@@ -2,7 +2,7 @@
 
 # unroll and agentic.unroll
 
-This page uses `vuer-lab` 0.8.1 and version 22 of Coffee Pick.
+This page uses `vuer-lab` 0.8.2 and version 22 of Coffee Pick.
 
 `unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
 
@@ -15,7 +15,7 @@ dl bundle pull fortyfive/coffee-pick@22 -o coffee
 uv venv --python 3.12
 # Coffee Pick 22 pins the previous Vuer Lab. Keep its simulator dependencies.
 grep -v '^vuer-lab==' coffee/requirements.txt > coffee-requirements.txt
-uv pip install -r coffee-requirements.txt 'vuer-lab[agentic,hosted]==0.8.1'
+uv pip install -r coffee-requirements.txt 'vuer-lab[agentic,hosted]==0.8.2'
 source .venv/bin/activate
 ```
 
@@ -263,10 +263,12 @@ Every environment with tools also has these five:
 
 ## Run the episode on a worker
 
-The bundle supplies the task, expert and dependencies. Choose the connection with
-`provider=`, the queue on that connection with `queue=` and the resources with `config=`.
-The worker runs the loop, so observations and actions stay there. The caller waits
-for the trial. Replace `my-team/my-cluster` with a connection you can use.
+The bundle supplies the task, expert and dependencies. Choose **either** a connection
+with `provider=` **or** a queue with `queue=`. Pass resource settings separately with
+`config=`. The worker runs the loop, so observations and actions stay there.
+
+This example uses the default queue of a specific connection. Replace
+`my-team/my-cluster` with a connection you can use.
 
 ```python
 # remote_episode.py
@@ -278,7 +280,7 @@ policy = Policy.load("fortyfive/coffee-pick@22", name="expert")
 cfg = RunConfig(resources={"cpu": 4, "memory": "16GiB"}, timeout_s=600)
 trial = unroll(
     env, policy, start={"mug_offset": 0.12},
-    provider="my-team/my-cluster", queue="default", config=cfg,
+    provider="my-team/my-cluster", config=cfg,
 )
 print(trial["verdict"])
 ```
@@ -322,8 +324,7 @@ async def pour(tools, instruction):
     await tools.RunSkill(skill_id="milk")
 
 trial = asyncio.run(agentic.unroll(
-    env, agent=pour, provider="my-team/my-cluster",
-    queue="default", config="worker.yaml",
+    env, agent=pour, queue="default", config="worker.yaml",
 ))
 print(trial["verdict"], round(trial["results"]["milk_in_mug_ml"]), "ml")
 ```
@@ -331,7 +332,9 @@ print(trial["verdict"], round(trial["results"]["milk_in_mug_ml"]), "ml")
 The same rules apply to all four calls.
 
 - Omit all placement options to run locally. Setting any of them selects remote execution.
-- `provider="namespace/connection"` selects a DreamLake compute connection. Without a queue, Lakeshore uses its default.
+- `provider="namespace/connection"` uses that connection’s default queue.
+- `queue="batch"` uses the named queue on the selected connection. Set `compute` in the config to choose a different connection for this call.
+- Combining `queue=` with `provider=` or its alias `on=` raises a ValueError before submission. To migrate a call that used both, move the connection into `RunConfig(compute="namespace/connection")` and keep `queue=`.
 - `config=` accepts a RunConfig, mapping or YAML path. YAML supports `compute`, `resources`, `timeout_s` and `priority`. If you set both `compute` and `provider=`, they must agree.
 - Older `provider=cfg` and `on=cfg` calls still work. Supply the config once. Choose one spelling for the provider.
 

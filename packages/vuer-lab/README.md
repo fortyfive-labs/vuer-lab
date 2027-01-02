@@ -52,7 +52,7 @@ async def agent(tools, instruction):
 trial = asyncio.run(agentic.unroll(env, agent=agent))
 ```
 
-- Both can run on other compute (`provider="namespace/connection"`, `queue="default"`, `config=cfg`) and log to an open experiment (`log=`).
+- For remote runs, choose either `provider="namespace/connection"` or `queue="default"`. Pass resources separately with `config=cfg` and log to an open experiment with `log=`.
 - [unroll and agentic.unroll](https://vuer-lab.dreamlake.ai/agentic-api/unroll) has more
   examples, the tools, and how to add your own.
 - To score a policy that you do not trust, [evaluate it on a task](#evaluate-a-policy-on-a-task).
