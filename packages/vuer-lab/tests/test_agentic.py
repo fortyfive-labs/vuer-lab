@@ -78,15 +78,20 @@ class Agentic(Bundles):
         options = {"realtime": False} | options
         return asyncio.run(agentic.unroll(self.env, agent=agent, **options))
 
+    @unittest.skipUnless(find_spec("dreamlake") and find_spec("dreamlake.lakeshore"), "hosted")
     def test_provider_selects_compute_and_on_still_works(self):
         async def agent(tools, instruction):
             pass
 
-        async def remote(provider, function, env, who, starts, *rest):
-            self.assertEqual(provider, "cpu.yaml")
+        async def remote(provider, function, env, who, starts, *rest, queue):
+            self.assertEqual(provider.compute, "team/cpu")
+            self.assertEqual(queue, "batch")
             return [({"verdict": "passed"}, None) for start in starts]
 
-        for options in ({"provider": "cpu.yaml"}, {"on": "cpu.yaml"}):
+        for options in (
+            {"provider": "team/cpu", "queue": "batch", "config": {"resources": {"cpu": 1}}},
+            {"on": {"compute": "team/cpu"}, "queue": "batch"},
+        ):
             with patch("vuer_lab.compute.run_there", remote):
                 self.assertEqual(self.run_agent(agent, **options)["verdict"], "passed")
                 trials = asyncio.run(agentic.evaluate(

@@ -9,9 +9,11 @@ import functools
 import hashlib
 import inspect
 import json
+import re
 import shlex
 import shutil
 import tarfile
+from dataclasses import replace
 from importlib.metadata import distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,7 +36,44 @@ def run_config(on):
     return RunConfig(**on)
 
 
-def run_there(on, function, env: Env, policy, starts, *rest):
+def placement(provider=None, *, queue=None, config=None, on=None):
+    """Resolve a compute connection or a run config. None means local execution."""
+    if provider is not None and on is not None:
+        raise ValueError("Choose either provider= or on=, not both")
+    if queue is not None and (
+        not isinstance(queue, str) or not queue.strip() or queue != queue.strip() or "/" in queue
+    ):
+        raise ValueError("queue= needs a queue name, such as 'default'")
+    target = provider if provider is not None else on
+    if target is None and config is None and queue is None:
+        return None
+
+    # Paths remain paths. Only the namespace/connection spelling selects a mount.
+    mount = (
+        isinstance(target, str)
+        and not target.lower().endswith((".yaml", ".yml"))
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[^/\s]+", target)
+        and not Path(target).is_file()
+    )
+    if target is not None and not mount:
+        if isinstance(target, str) and not (
+            target.lower().endswith((".yaml", ".yml")) or Path(target).is_file()
+        ):
+            raise ValueError("Use namespace/connection or a run config file for provider=")
+        if config is not None:
+            raise ValueError("Supply a run config only once, with config= or provider=")
+        config = target
+    cfg = run_config({} if config is None else config)
+    if "queue" in cfg.extras:
+        raise ValueError("Pass queue= separately from the run config")
+    if not mount:
+        return cfg
+    if cfg.compute is not None and cfg.compute != target:
+        raise ValueError("provider= and config.compute select different connections")
+    return replace(cfg, compute=target)
+
+
+def run_there(on, function, env: Env, policy, starts, *rest, queue=None):
     """What ``function(env, policy, starts, *rest)`` returns, a list with one item for each
     start, from the machines that ``on`` describes.
 
@@ -56,7 +95,8 @@ def run_there(on, function, env: Env, policy, starts, *rest):
             return await function(*here, [start], *rest)
 
     extras = ["agentic"] if isinstance(getattr(who, "harness", None), str) else []
-    run = dls.udf(config=_with_software(config, env.folder, extras))
+    options = {} if queue is None else {"queue": queue}
+    run = dls.udf(config=_with_software(config, env.folder, extras), **options)
     sent = {"bundle": _keep(lake, env.folder), "files": files}
     if inspect.iscoroutinefunction(function):
         return _wait_for(run(there_async), starts, sent)
@@ -81,8 +121,6 @@ def _lake():
 
 def _with_software(config, folder, extras=()):
     """The run config with what every trial needs. The machine stays the one you chose."""
-    from dataclasses import replace
-
     lines = shlex.join(software(folder, extras))
     return replace(
         config,

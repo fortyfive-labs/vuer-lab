@@ -181,16 +181,19 @@ class Loading(Bundles):
 
 
 class Play(Bundles):
+    @unittest.skipUnless(find_spec("dreamlake") and find_spec("dreamlake.lakeshore"), "hosted")
     def test_provider_selects_compute_and_on_still_works(self):
         env = Env.load(self.root, task="cube-lift")
         policy = Policy.load(self.root)
         trial = {"verdict": "passed"}
-        for options in ({"provider": "cpu.yaml"}, {"on": "cpu.yaml"}):
+        yaml = self.root / "cpu.yaml"
+        yaml.write_text("compute: team/cpu")
+        for options in ({"provider": str(yaml)}, {"on": yaml}):
             with patch.object(compute, "run_there", return_value=[(trial, None, None)]) as run:
                 self.assertIs(unroll(env, policy, **options), trial)
-                self.assertEqual(run.call_args.args[0], "cpu.yaml")
+                self.assertEqual(run.call_args.args[0].compute, "team/cpu")
                 self.assertEqual(evaluate(env, policy, [{}], **options), [trial])
-                self.assertEqual(run.call_args.args[0], "cpu.yaml")
+                self.assertEqual(run.call_args.args[0].compute, "team/cpu")
                 self.assertEqual(run.call_count, 2)
         with self.assertRaisesRegex(ValueError, "provider=.*on="):
             unroll(env, policy, provider={}, on="cpu.yaml")
@@ -304,6 +307,28 @@ class Recorded(Bundles):
     "install vuer-lab[hosted]",
 )
 class Compute(Bundles):
+    def test_placement_is_explicit_and_does_not_mutate_the_config(self):
+        from dreamlake.lakeshore import RunConfig
+
+        cfg = RunConfig(resources={"cpu": 4})
+        target = compute.placement("team/cpu", config=cfg, queue="batch")
+        self.assertIsNone(cfg.compute)
+        self.assertEqual((target.compute, target.resources), ("team/cpu", {"cpu": 4}))
+        self.assertIsNone(compute.placement())
+        self.assertIsNone(compute.placement(queue="default").compute)
+        self.assertIs(compute.placement(config=cfg), cfg)
+        self.assertEqual(compute.placement(on="team/cpu").compute, "team/cpu")
+        with self.assertRaisesRegex(ValueError, "different connections"):
+            compute.placement("team/gpu", config=target)
+        with self.assertRaisesRegex(ValueError, "only once"):
+            compute.placement(cfg, config={})
+        with self.assertRaisesRegex(ValueError, "namespace/connection"):
+            compute.placement("gpu")
+        for queue in ("", "  ", "team/cpu", 1):
+            with self.assertRaisesRegex(ValueError, "queue="):
+                compute.placement(queue=queue)
+
+
     def test_a_trial_goes_to_the_machine_and_back(self):
         """Everything but the machine: the function runs here, on the archives."""
         import dreamlake.lakeshore as dls
@@ -320,7 +345,8 @@ class Compute(Bundles):
                 write(place)
                 kept[f"me/evaluation-files/{digest[7:23]}/{name}"] = place
 
-        def udf(*, config):
+        def udf(*, config, **options):
+            seen.setdefault("options", []).append(options)
             seen["config"] = config
 
             def remote(function, start, *, bundle, files):
@@ -345,7 +371,11 @@ class Compute(Bundles):
         ):
             trial = unroll(env, Policy.load(self.root), {"seed": 1}, provider=machine)
             starts = [{"seed": 1}, {"seed": 2}]
-            many = evaluate(env, Policy.load(self.root), starts, provider=machine)
+            many = evaluate(
+                env, Policy.load(self.root), starts, provider="team/gpus", queue="batch",
+                config={"run_setup": ["echo ready"]},
+            )
+        self.assertEqual(seen["options"], [{}, {"queue": "batch"}])
         self.assertEqual(trial["verdict"], "passed")
         self.assertEqual(trial, many[0])
         self.assertEqual([one["start"] for one in many], starts)
