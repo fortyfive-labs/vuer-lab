@@ -35,11 +35,19 @@ class Curves:
 VERDICTS = {True: "passed", False: "failed", None: "unknown"}
 
 
+def _provider(provider, on):
+    """Resolve the original on= spelling before starting any work."""
+    if provider is not None and on is not None:
+        raise ValueError("Choose either provider= or on=, not both")
+    return provider if provider is not None else on
+
+
 def unroll(
     env: Env,
     policy: Policy | str | Path,
     start: Mapping | None = None,
     *,
+    provider=None,
     on=None,
     log=None,
     record: str | Path | None = None,
@@ -47,17 +55,18 @@ def unroll(
 ) -> dict:
     """Run one trial, and return its verdict and what was measured.
 
-    ``start`` is what the reset gets: ``seed`` and the options of this environment. ``on``
-    is a run config, which says which machine does the work: a
-    ``dreamlake.lakeshore.RunConfig`` or a YAML file with one. Without it, the trial runs
-    here. ``log`` is the ``run`` of an open ``dreamlake.Experiment``, which gets the curves
-    and the verdict. ``record`` is a new folder for a recording of the motion, in which
-    ``robot`` names the robot. It has none if the policy broke before its first action.
+    ``start`` supplies the reset seed and options. Use ``provider`` to run elsewhere
+    with a ``dreamlake.lakeshore.RunConfig``, a mapping or a YAML file. The original
+    ``on`` spelling remains an alias. Omit both to run in this process.
+    ``log`` is an open experiment run that receives the curves and verdict.
+    ``record`` names a new directory for the motion recording, with the robot
+    named by ``robot``. There is no recording if the policy failed before acting.
     """
+    provider = _provider(provider, on)
     robot = robot if record is not None else None
     if record is not None and Path(record).exists():
         raise ValueError(f"{record} exists. Choose a new folder for the recording")
-    ((trial, curves, recording),) = _trials(env, policy, [start], on, robot)
+    ((trial, curves, recording),) = _trials(env, policy, [start], provider, robot)
     if recording is not None:
         recording.save(Path(record))
         trial["recording"] = str(record)
@@ -73,20 +82,22 @@ def evaluate(
     policy: Policy | str | Path,
     starts: Iterable[Mapping],
     *,
+    provider=None,
     on=None,
     log=None,
     dash: str | None = None,
 ) -> list[dict]:
     """Run one trial for each start, and return them in this order.
 
-    With ``on``, each start is a run of its own, and they go on at the same time.
+    With ``provider`` (alias ``on``), each start is a separate remote run.
     ``log`` is an open run that gets one row for each trial. ``dash`` is
     ``NAMESPACE/PROJECT``, where each trial becomes a run of its own.
     """
+    provider = _provider(provider, on)
     starts = list(starts)
     if not starts:
         raise ValueError("Give at least one start")
-    done = _trials(env, policy, starts, on)
+    done = _trials(env, policy, starts, provider)
     return keep(env, done, log, dash)
 
 

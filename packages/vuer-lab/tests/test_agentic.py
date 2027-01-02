@@ -78,6 +78,28 @@ class Agentic(Bundles):
         options = {"realtime": False} | options
         return asyncio.run(agentic.unroll(self.env, agent=agent, **options))
 
+    def test_provider_selects_compute_and_on_still_works(self):
+        async def agent(tools, instruction):
+            pass
+
+        async def remote(provider, function, env, who, starts, *rest):
+            self.assertEqual(provider, "cpu.yaml")
+            return [({"verdict": "passed"}, None) for start in starts]
+
+        for options in ({"provider": "cpu.yaml"}, {"on": "cpu.yaml"}):
+            with patch("vuer_lab.compute.run_there", remote):
+                self.assertEqual(self.run_agent(agent, **options)["verdict"], "passed")
+                trials = asyncio.run(agentic.evaluate(
+                    self.env, starts=[{}, {}], agent=agent, **options
+                ))
+                self.assertEqual([trial["verdict"] for trial in trials], ["passed"] * 2)
+        with self.assertRaisesRegex(ValueError, "provider=.*on="):
+            self.run_agent(agent, provider={}, on="cpu.yaml")
+        with self.assertRaisesRegex(ValueError, "provider=.*on="):
+            asyncio.run(agentic.evaluate(
+                self.env, starts=[{}], agent=agent, provider={}, on="cpu.yaml"
+            ))
+
     def test_the_sync_pattern(self):
         async def agent(tools, instruction):
             self.assertEqual(instruction, "Lift the cube.")

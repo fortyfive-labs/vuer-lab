@@ -60,7 +60,7 @@ from .agents import instruction, stay_action
 from .episodes import judge
 from .loading import Env, tools_file
 from .mujoco_scene import _png
-from .play import curves_of, describe, episode_steps, keep, split, step_seconds
+from .play import _provider, curves_of, describe, episode_steps, keep, split, step_seconds
 from .policy import policy_observation
 from .tasks.folders import load_module
 
@@ -648,6 +648,7 @@ async def unroll(
     start: Mapping | None = None,
     realtime: bool = True,
     max_calls: int = MAX_CALLS,
+    provider=None,
     on=None,
     log=None,
 ) -> dict:
@@ -657,10 +658,11 @@ async def unroll(
     together. A harness is an async function ``(model, instruction, tools)``, or the name of
     one in ``vuer_lab.harnesses``. ``tools`` are ``setup`` functions that add to what the
     environment offers. ``realtime`` says whether simulated time goes on while the agent
-    thinks. ``start``, ``on`` and ``log`` are as in ``vuer_lab.unroll``.
+    thinks. ``start``, ``provider`` (alias ``on``) and ``log`` are as in ``vuer_lab.unroll``.
     """
+    provider = _provider(provider, on)
     who = _Who(agent, model, harness, _several(tools))
-    ((trial, curves),) = await _trials(env, who, [start], on, realtime, max_calls, 1)
+    ((trial, curves),) = await _trials(env, who, [start], provider, realtime, max_calls, 1)
     if trial["verdict"] == "unknown" and "error" in trial:
         raise RuntimeError(f"The trial broke and has no result: {trial['error']}")
     if log is not None:
@@ -681,6 +683,7 @@ async def evaluate(
     realtime: bool = True,
     max_calls: int = MAX_CALLS,
     at_once: int = 1,
+    provider=None,
     on=None,
     log=None,
     dash: str | None = None,
@@ -690,18 +693,19 @@ async def evaluate(
     A trial whose harness, tool or simulator broke has the verdict ``unknown`` and an
     ``error``, and the others go on. ``unroll`` raises instead.
 
-    With ``on``, each start is a run of its own instead, and the compute decides how many go
-    on at the same time.
+    With ``provider`` (alias ``on``), each start is a separate remote run. The worker
+    pool determines the concurrency.
 
     The rest is as in ``unroll`` here, and ``log`` and ``dash`` as in ``vuer_lab.evaluate``.
     """
+    provider = _provider(provider, on)
     starts = list(starts)
     if not starts:
         raise ValueError("Give at least one start")
     if at_once < 1:
         raise ValueError("at_once must be at least 1")
     who = _Who(agent, model, harness, _several(tools))
-    done = await _trials(env, who, starts, on, realtime, max_calls, at_once)
+    done = await _trials(env, who, starts, provider, realtime, max_calls, at_once)
     return keep(env, done, log, dash)
 
 
