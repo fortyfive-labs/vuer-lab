@@ -32,9 +32,10 @@ observes and which actions it can take.
 
 You do not get the code that scores you. To try your policy, write your own `score.py` and
 `verifier.py` in a folder, from the instruction. The documentation of `vuer-lab` shows how.
+`mujoco` is for an environment built on MuJoCo. For another one, install what its `env.py` imports.
 
 ```bash
-pip install 'vuer-lab[eval]'
+pip install 'vuer-lab[eval]' mujoco
 vuer-lab --bundle . --task {task} evaluate policy.py --scoring my-scoring
 ```
 
