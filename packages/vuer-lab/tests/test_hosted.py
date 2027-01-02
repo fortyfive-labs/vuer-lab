@@ -15,6 +15,7 @@ from itertools import chain, repeat
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from test_checkpoint import TORCH, describe, pack, save
 from test_ledger import LIFT, STORED, Tasks
 
 from vuer_lab import hosted, hosted_shard, runs
@@ -411,8 +412,41 @@ class Hosted(Tasks):
         )
         self.assertEqual(self.finish(started)["rate"], 1)
 
+    @TORCH
+    def test_a_trained_policy_needs_no_file_of_its_own(self):
+        policy = save(self.work / "policy.pt", self.open(), 0.875)
+        started = self.start(policy=policy, seeds=[0, 1, 3])
+        self.assertEqual(started["plan"]["policy"]["file"], "policy.pt")
+        answer = self.finish(started)
+        self.assertEqual(answer["rate"], 1)
+        text = hosted.report(started["plan"], answer)
+        self.assertIn("Policy      policy.pt  sha256:", text)
+
+    def test_a_policy_of_another_task_gets_no_score(self):
+        import dreamlake.lakeshore as dls
+
+        policy = describe(self.work / "policy.pt", self.open(), action_space={})
+        started, score = self.start(policy=policy), hosted_shard.score
+
+        def remote(*args):
+            try:
+                score(*args)
+            except ValueError as error:  # as it comes back from the machine
+                raise dls.RemoteError(str(error)) from None
+
+        with patch.object(hosted_shard, "score", remote):
+            answer = self.finish(started)
+        self.assertEqual((answer["results"], answer["rate"]), ([], None))
+        self.assertEqual(len(self.lake.runs), 3)  # a second try would not help
+        text = hosted.report(started["plan"], answer)
+        self.assertIn("not finished, 0 of 5 starts have a result", text)
+        self.assertRegex(text, "3 runs: policy.pt does not fit this task: action has")
+
     def test_what_cannot_run_is_refused_before_anything_is_stored(self):
         broken, text = self.work / "broken.py", self.work / "policy.txt"
+        other, trained = self.work / "other.pt", self.work / "policy.pt"
+        pack(other, b"", constants="")
+        describe(trained, self.open())
         broken.write_text("class Policy\n")
         text.write_text("")
         self.bundle.entries["code"] = {"kind": "task", "uses": ["tasks/code/"]}
@@ -420,9 +454,14 @@ class Hosted(Tasks):
         for options, why in (
             ({"task": "nothing"}, "It has .*cube-raise"),
             ({"task": "code"}, "no instruction.md"),
-            ({"policy": self.work / "missing.py"}, "a .py file, oracle or nop"),
-            ({"policy": text}, "a .py file, oracle or nop"),
+            (
+                {"policy": self.work / "missing.py"},
+                "a .py file, a policy.pt, oracle or nop",
+            ),
+            ({"policy": text}, "a .py file, a policy.pt, oracle or nop"),
             ({"policy": broken}, "is not Python"),
+            ({"policy": other}, "is a TorchScript file"),
+            ({"policy": trained, "inputs": {"a": broken}}, "takes no --input"),
             ({"name": "a/b"}, "needs a name"),
             ({"seeds": [1, 1]}, "must not repeat"),
             ({"inputs": {"my-model": broken}}, "'my-model' cannot be the name"),

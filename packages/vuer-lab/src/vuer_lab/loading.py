@@ -192,7 +192,7 @@ class Policy:
 
     @classmethod
     def load(cls, source, name: str | None = None, *, inputs: Mapping | None = None):
-        """``source`` is a policy file, a bundle with a ``policy`` entry, ``"nop"``,
+        """``source`` is a policy file, a ``policy.pt``, a bundle with a ``policy`` entry, ``"nop"``,
         ``"oracle"``, or the ``ws://`` or ``wss://`` address of a policy that runs elsewhere.
 
         ``name`` is the entry, if the bundle has several. ``inputs`` are for the ``Policy``
@@ -205,7 +205,7 @@ class Policy:
                 raise ValueError(f"{source} takes no name and no inputs")
             return cls(str(source), inputs=inputs)
         path = Path(source).expanduser()
-        if path.suffix == ".py":
+        if path.suffix in (".py", ".pt"):
             return cls(str(source), path.resolve(strict=True), inputs)
         bundle = Bundle(source)
         name = _select(bundle.entries, {}, "policy", name)

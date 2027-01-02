@@ -54,7 +54,7 @@ def make_plan(
 ) -> dict:
     """What an evaluation will test, as plain data that fits into a JSON file.
 
-    ``policy`` is a ``.py`` file or an agent such as ``"oracle"``, and ``inputs`` names the
+    ``policy`` is a ``.py`` file, a ``policy.pt`` or an agent such as ``"oracle"``, and ``inputs`` names the
     files it gets. ``name`` is the name of this evaluation, for example with the date: the
     ledgers of two evaluations never mix. ``starts`` says where the seeds are from, as in ``run_evaluation``. Every
     shard has ``size`` starts and may be tried ``attempts`` times. ``packages`` are the
@@ -278,9 +278,10 @@ def _describe_policy(policy):
     if is_agent(policy):
         return {"agent": str(policy)}
     policy = Path(policy)
-    if policy.suffix != ".py" or not policy.is_file():
+    if policy.suffix not in (".py", ".pt") or not policy.is_file():
         raise ValueError(
-            f"A plan needs a .py policy file, nop, oracle or oracle:NAME, not {policy}"
+            "A plan needs a .py policy file, a policy.pt, nop, oracle or oracle:NAME, "
+            f"not {policy}"
         )
     return {"file": policy.name, "digest": _exact(policy)}
 

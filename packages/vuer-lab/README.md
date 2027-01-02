@@ -55,6 +55,7 @@ trial = asyncio.run(agentic.unroll(env, agent=agent))
 - Both can run on other compute (`provider="namespace/connection"`, `queue="default"`, `config=cfg`) and log to an open experiment (`log=`).
 - [unroll and agentic.unroll](https://vuer-lab.dreamlake.ai/agentic-api/unroll) has more
   examples, the tools, and how to add your own.
+- `Policy.load` also takes your own `policy.py`, and the `policy.pt` of `vuer-lab train`.
 - To score a policy that you do not trust, [evaluate it on a task](#evaluate-a-policy-on-a-task).
 
 ## Read a recorded joint by name
@@ -310,7 +311,7 @@ set the suffix to `"{id}"`. From Python, set `resume` in the config.
 
 Every `checkpoint_interval` policy updates (50 by default), a run writes two files:
 
-- `step-<step>.pt` holds the policy only, like `policy.pt`. Use it for `play`.
+- `step-<step>.pt` holds the policy only, like `policy.pt`. Use it for `play` and `evaluate`.
 - `step-<step>.train.pt` also holds the optimizer with its adaptive learning
   rate, the counters, recent episode statistics and PyTorch random state.
   Only this file can be resumed. One is also written at the last step.
@@ -551,8 +552,8 @@ seed 1: failed  not_held_above_table  held_s=0  max_height_m=0
 Vuer Lab does not install a simulator. `mujoco` is for an environment built on MuJoCo. For another
 one, install what its `env.py` imports.
 
-Instead of `policy.py` you can name `nop`, `oracle` or `oracle:NAME`, see
-[below](#check-a-task-before-you-publish-it). Without `--out` nothing is stored,
+Instead of `policy.py` you can give [the `policy.pt` that you trained](#evaluate-the-policy-you-trained),
+or name `nop`, `oracle` or `oracle:NAME`, see [below](#check-a-task-before-you-publish-it). Without `--out` nothing is stored,
 except on a DreamLake machine.
 
 `runs/1` then holds:
@@ -568,6 +569,48 @@ folder they are stored in. Make that folder yourself before you mount it: one th
 makes belongs to root. After a hard kill the results stay with root. If the simulation
 breaks or the run is cancelled, there is no `reward.txt`, because that is not a 0. After a hard
 kill (`SIGKILL`) the finished episodes are still in the report, but `reward.txt` says 0.
+
+### Evaluate the policy you trained
+
+Give the `policy.pt` of `vuer-lab train` in place of a policy file. It works for `evaluate`, for
+`dl bundle run` and in Python, for `Policy.load`.
+
+```sh
+vuer-lab --bundle yam-tasks --task cube-lift evaluate runs/<run>/policy.pt --episodes 20
+dl bundle run 'my-team/yam-tasks@15#cube-lift' runs/<run>/policy.pt --episodes 100
+```
+
+- **The file says what the policy sees and does.** Both must be exactly as in this task. If they are
+  not, nothing is scored, and the message names the difference. That is not a 0.
+- **The policy always takes its most likely action**, and runs on the CPU. On your own computer it
+  needs `vuer-lab[train]`.
+- **Only data is read from the file.** Code in it does not run.
+
+**A model from another tool needs a `policy.py`.** Isaac Lab also exports a `policy.pt`, and RSL-RL
+saves `model_*.pt`. These files do not say which observations they expect, or in which order, so you
+write that down:
+
+```python
+import numpy as np
+import torch
+
+
+class Policy:
+    def __init__(self, checkpoint, **_):  # the environment may give more inputs
+        self.network = torch.jit.load(checkpoint)  # needs PyTorch 2.15 or older
+
+    def __call__(self, now):
+        at = now["positions_m"]
+        seen = np.concatenate([now["joints"], at["cube"], at["tray"]])  # the order of training
+        with torch.inference_mode():
+            return self.network(torch.as_tensor(seen, dtype=torch.float32)[None])[0].numpy()
+```
+
+```sh
+dl bundle run 'my-team/yam-tasks@15#cube-lift' policy.py --input checkpoint=exported/policy.pt
+```
+
+### What a run stores
 
 **What was tested** is stored with every start, in its `context`: the name and the digest of the
 policy file, of `score.py` and of `verifier.py`, and under `tested`
@@ -706,8 +749,9 @@ Failed      not_held_above_table 13
 Page        https://dreamlake.ai/me/sources/evaluations/cube-lift/cube-lift-7f3a91c2?view=visualize
 ```
 
-- **The policy** is one `.py` file, `oracle` or `nop`. Give it other files, such as a checkpoint,
-  with `--input NAME=FILE`. NumPy, MuJoCo and PyTorch are there.
+- **The policy** is one `.py` file, [the `policy.pt` that you trained](#evaluate-the-policy-you-trained),
+  `oracle` or `nop`. Give a `.py` file other files, such as a checkpoint, with `--input NAME=FILE`.
+  NumPy, MuJoCo and PyTorch are there.
 - **Compare two policies** on the same starts with `--seeds 7,11,13`. Without it every evaluation
   has new ones, at most 1000.
 - **Which machine** is in a run config, for `--config run.yaml`. Without one it is the compute that

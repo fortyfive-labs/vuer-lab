@@ -180,11 +180,12 @@ def _send_policy(lake, policy):
                 _copy(value, folder / paths[key])
             else:
                 inputs[key] = value
-        if policy.file:
-            _copy(policy.file, folder / "policy.py")
+        name = f"policy{policy.file.suffix}" if policy.file else None
+        if name:
+            _copy(policy.file, folder / name)
         files = _keep(lake, folder) if any(folder.iterdir()) else None
     about = {"source": policy.source, "inputs": inputs, "paths": paths}
-    return files, about | {"file": "policy.py" if policy.file else None}
+    return files, about | {"file": name}
 
 
 def _copy(source, target):

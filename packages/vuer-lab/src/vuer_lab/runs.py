@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from .agents import is_agent, solution
 from .bundles import _task_id
+from .checkpoint import refuse_other_spaces
 from .closed import RUN as LEDGER
 from .closed import refuse_open_files
 from .config import check_seeds
@@ -197,7 +198,8 @@ def run_evaluation(
     playback: bool = False,
     say=lambda result: None,
 ) -> list[dict]:
-    """Run a policy file, an agent or a ``RemotePolicy`` from each start, and judge it.
+    """Run a policy from each start, and judge it: a policy file, the ``policy.pt`` of
+    ``vuer-lab train``, an agent or a ``RemotePolicy``.
 
     ``out`` is a new folder for the ledger and ``reward.txt``, the share of fair starts
     that passed. DreamLake can show that folder as it is. ``dash`` is
@@ -229,6 +231,7 @@ def run_evaluation(
     context |= _describe(env, policy)
     if dash and out is None:
         raise ValueError("--dash needs --out: the ledger keeps the address of each run")
+    refuse_other_spaces(env, policy)
     steps = max_steps or host.cfg.scene.episode_steps
     save_curves = dash_episodes(dash, name, len(seeds)) if dash else None
     refuse_open_files(env, policy, out)

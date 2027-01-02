@@ -51,7 +51,7 @@ jobs:
         if: contains(matrix.suites, 'vuer-lab')
         run: |
           sudo chmod o+x "$HOME"
-          sudo .venv/bin/python -m pytest -q packages/vuer-lab/tests/test_{policy_process,agents,ledger,hosted}.py
+          sudo .venv/bin/python -m pytest -q packages/vuer-lab/tests/test_{policy_process,agents,ledger,hosted,checkpoint}.py
 
   docs:
     name: Docs
@@ -93,7 +93,7 @@ jobs:
           uv pip install "$(ls dist/vuer_lab-*.whl)[eval,record]" mujoco pytest
           .venv/bin/python -I -c 'from importlib.util import find_spec; assert not find_spec("torch")'
           cd packages/vuer-lab/tests
-          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,plans,open_env,policy_process,agents,play,agentic}.py \
+          ../../../.venv/bin/python -m pytest -q test_{without_torch,checkpoint,ledger,plans,open_env,policy_process,agents,play,agentic}.py \
             test_{remote_policy,serve_task,task_providers,task_recording,record}.py
       - run: uv pip install "$(ls dist/vuer_lab-*.whl)[train]"
       # -I ignores the checkout, so modules come from the installed wheels. Look
