@@ -28,8 +28,8 @@ bundle, or from a folder with one.
 ```python
 from vuer_lab import Env, Policy, evaluate, unroll
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 
 trial = unroll(env, policy, {"mug_offset": 0.12})
 print(trial["verdict"], trial["reason"])
@@ -46,7 +46,7 @@ from vuer_lab import agentic
 
 
 async def agent(tools, instruction):
-    await tools.RunSkill(skill_id="milk", wait=True)
+    await tools.RunSkill(skill_id="milk")
 
 
 trial = asyncio.run(agentic.unroll(env, agent=agent))

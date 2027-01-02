@@ -2,8 +2,8 @@
 
     from vuer_lab import Env, Policy, evaluate, unroll
 
-    env = Env.load("fortyfive/coffee-pick@19")
-    policy = Policy.load("fortyfive/coffee-pick@19")
+    env = Env.load("fortyfive/coffee-pick@21")
+    policy = Policy.load("fortyfive/coffee-pick@21")
     trial = unroll(env, policy, {"mug_offset": 0.12})
     print(trial["verdict"], trial["reason"])
 

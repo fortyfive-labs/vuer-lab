@@ -2,7 +2,7 @@
 
     from vuer_lab import Env, agentic
 
-    env = Env.load("fortyfive/coffee-pick@19")
+    env = Env.load("fortyfive/coffee-pick@21")
     trial = await agentic.unroll(env, agent=serve, start={"mug_offset": 0.0})
     print(trial["verdict"], len(trial["calls"]))
 

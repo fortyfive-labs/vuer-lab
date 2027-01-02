@@ -2,7 +2,7 @@
 
 # unroll and agentic.unroll
 
-This API needs `vuer-lab` 0.5.0. Versions 0.3.0 and 0.4.0 have a different `vuer_lab.unroll`, which takes a bundle folder. The examples use version 19 of Coffee Pick.
+This page needs `vuer-lab` 0.6.0 and version 21 of Coffee Pick. In versions 19 and 20 of Coffee Pick, a tool returns before the robot is done, unless you pass `wait=True`.
 
 `unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
 
@@ -11,7 +11,7 @@ This API needs `vuer-lab` 0.5.0. Versions 0.3.0 and 0.4.0 have a different `vuer
 You need the command `dl` with a login, and the packages that the bundle lists:
 
 ```sh
-dl bundle pull fortyfive/coffee-pick@19 -o coffee
+dl bundle pull fortyfive/coffee-pick@21 -o coffee
 uv venv --python 3.12
 uv pip install -r coffee/requirements.txt "vuer-lab[agentic]"
 ```
@@ -25,8 +25,8 @@ The policy gets one observation and gives one action, at every step.
 ```python
 from vuer_lab import Env, Policy, evaluate, unroll
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 
 # one trial
 trial = unroll(env, policy, {"mug_offset": 0.12})
@@ -151,7 +151,7 @@ import asyncio
 
 from vuer_lab import Env, agentic
 
-env = Env.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
 trial = asyncio.run(
     agentic.unroll(
         env,
@@ -227,8 +227,8 @@ All four functions take `on`, a run config or a YAML file with one. Each start b
 from dreamlake.lakeshore import RunConfig
 from vuer_lab import Env, Policy, evaluate
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
 
 large = RunConfig(
@@ -250,8 +250,8 @@ All four functions take `log`, the run of an open experiment. Without it, nothin
 from dreamlake import Experiment
 from vuer_lab import Env, Policy, unroll
 
-env = Env.load("fortyfive/coffee-pick@19")
-policy = Policy.load("fortyfive/coffee-pick@19")
+env = Env.load("fortyfive/coffee-pick@21")
+policy = Policy.load("fortyfive/coffee-pick@21")
 with Experiment("my-team/my-project/first-try", dash_url=True).run as run:
     unroll(env, policy, {"mug_offset": 0.12}, log=run)
 ```
