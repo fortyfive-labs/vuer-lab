@@ -20,6 +20,43 @@ repository root.
 To learn from demonstrations instead of rewards, see the standalone
 [YAM pick-and-place example](https://github.com/fortyfive-labs/vuer-env/tree/main/examples/yam-pick-place).
 
+## Run a policy or an agent from Python
+
+`unroll` runs one trial and `evaluate` runs one for each start. The task comes from a published
+bundle, or from a folder with one.
+
+```python
+from vuer_lab import Env, Policy, evaluate, unroll
+
+env = Env.load("fortyfive/coffee-pick@19")
+policy = Policy.load("fortyfive/coffee-pick@19")
+
+trial = unroll(env, policy, {"mug_offset": 0.12})
+print(trial["verdict"], trial["reason"])
+
+evaluate(env, policy, [{"mug_offset": 0.0}, {"mug_offset": 0.12}])
+```
+
+`vuer_lab.agentic` has the same two functions for an agent that calls tools. They are async:
+
+```python
+import asyncio
+
+from vuer_lab import agentic
+
+
+async def agent(tools, instruction):
+    await tools.RunSkill(skill_id="milk", wait=True)
+
+
+trial = asyncio.run(agentic.unroll(env, agent=agent))
+```
+
+- Both can run on other compute (`on=`) and log to an open experiment (`log=`).
+- [unroll and agentic.unroll](https://vuer-lab.dreamlake.ai/agentic-api/unroll) has more
+  examples, the tools, and how to add your own.
+- To score a policy that you do not trust, [evaluate it on a task](#evaluate-a-policy-on-a-task).
+
 ## Read a recorded joint by name
 
 Use the same signal name across runs, even when the simulator lists the joints in a different order. Save the bindings in the episode metadata. Each recorded vector supplies its own order.

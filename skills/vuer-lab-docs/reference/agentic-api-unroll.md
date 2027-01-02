@@ -2,107 +2,222 @@
 
 # unroll and agentic.unroll
 
-**API preview.** This API is proposed and not in any `vuer-lab` release yet. Versions 0.3.0 and 0.4.0 have a different `vuer_lab.unroll`, which takes a bundle folder.
+**Preview.** This API comes with the next release of `vuer-lab`. Versions 0.3.0 and 0.4.0 have a different `vuer_lab.unroll`, which takes a bundle folder. The examples need version 19 of Coffee Pick, which follows that release.
 
-## Normal
+`unroll` runs one trial and `evaluate` runs one for each start. Both exist twice: for a policy, and for an agent. Env, starts and verdict are the same.
+
+## With a policy
 
 The policy gets one observation and gives one action, at every step.
 
 ```python
-from vuer_lab import Env, Policy, evaluate, unroll  # proposed
+from vuer_lab import Env, Policy, evaluate, unroll
 
-env = Env.load("fortyfive/coffee-pick@16")
-policy = Policy.load("fortyfive/coffee-pick@16")
+env = Env.load("fortyfive/coffee-pick@19")
+policy = Policy.load("fortyfive/coffee-pick@19")
 
 # one trial
-trial = unroll(env, policy, {"mug_offset": 0.0})
+trial = unroll(env, policy, {"mug_offset": 0.12})
 print(trial["verdict"], trial["reason"])
 
 # many starts
 starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
-evaluate(env, policy, starts)
+for trial in evaluate(env, policy, starts):
+    print(trial["start"], trial["verdict"], trial["reason"])
 ```
 
-The same work on your team's compute:
+`Policy.load` also takes a Python file with a class `Policy`, `"nop"`, or the `ws://` address of a policy that runs elsewhere.
+
+## With an agent
+
+An agent gets the task as text and calls a tool when it wants to. It is an async function. So are `agentic.unroll` and `agentic.evaluate`.
+
+### Wait for each action
+
+With `wait=True`, a tool answers when the robot is done.
 
 ```python
-from dreamlake.lakeshore import RunConfig
+import asyncio
 
-large = RunConfig(
-    compute="my-team/my-cluster",  # your own compute
-    resources={"cpu": 8, "memory": "16GiB", "gpu": 1},
-    timeout_s=600,
-)
-evaluate(env, policy, starts, on=large)
-```
+from vuer_lab import Env, agentic
 
-## Agentic
+env = Env.load("fortyfive/coffee-pick@19")
 
-The same `env` and `starts`. The agent gets the task as text, and calls a tool when it wants to.
 
-```python
-from vuer_lab import agentic  # proposed
-
-tools = agentic.Tools.load("fortyfive/coffee-pick@16")
-```
-
-Pass either `agent`, or `model` and `harness` together; anything else is an error.
-
-### With an agent
-
-An agent is a complete thing that decides which tool to call. Here it is a program:
-
-```python
 async def serve(tools, instruction):
     for skill in ("milk", "sugar", "stir"):
-        await tools.RunSkill(skill_id=skill)
+        await tools.RunSkill(skill_id=skill, wait=True)
 
     seen = await tools.Observe()
     if seen["things"]["mug"]["xyz"][0] > 0.60:
-        await tools.RunSkill(skill_id="withdraw")
+        await tools.RunSkill(skill_id="withdraw", wait=True)
         return
 
     # The mug is in the way. Go up instead.
     x, y, z = seen["tool_xyz"]
-    await tools.MoveArm(target_xyz=[x - 0.03, y, z + 0.04])
-    await tools.MoveArm(target_xyz=[x - 0.03, y, 0.40])
+    await tools.MoveArm(target_xyz=[x - 0.03, y, z + 0.04], wait=True)
+    await tools.MoveArm(target_xyz=[x - 0.03, y, 0.40], wait=True)
 
 
-trial = agentic.unroll(
-    env, agent=serve, tools=tools, start={"mug_offset": 0.0}
-)
+trial = asyncio.run(agentic.unroll(env, agent=serve, start={"mug_offset": 0.0}))
 print(trial["verdict"], len(trial["calls"]))
-
-agentic.evaluate(env, agent=serve, tools=tools, starts=starts)
 ```
+
+### Act while the robot moves
+
+Without `wait`, the tool answers at once with an `execution_id`, and the robot goes on. The agent waits for events, and can change its mind.
+
+```python
+import asyncio
+
+from vuer_lab import Env, agentic
+
+env = Env.load("fortyfive/coffee-pick@19")
+
+
+async def watch(tools, instruction):
+    for skill in ("milk", "sugar", "stir"):
+        await tools.RunSkill(skill_id=skill, wait=True)
+
+    news = await tools.Subscribe(source_ids=["mug", "withdraw"])
+    motion = await tools.RunSkill(skill_id="withdraw")
+    heard = await tools.WaitForEvents(subscription_id=news)
+
+    if heard["events"][0]["source_id"] == "mug":  # the hand touched it
+        await tools.CancelExecution(execution_id=motion["execution_id"])
+        x, y, _ = (await tools.Observe())["tool_xyz"]
+        await tools.MoveArm(target_xyz=[x, y, 0.40], wait=True)
+
+
+starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
+trials = asyncio.run(
+    agentic.evaluate(env, agent=watch, starts=starts, at_once=2)
+)
+for trial in trials:
+    print(trial["start"], trial["verdict"], len(trial["calls"]))
+```
+
+- A newer motion takes the place of one that is still running.
+- Simulated time goes on while the agent thinks. Pass `realtime=False` to let it stand still, for example to compare agents without their speed.
 
 ### With a model and a harness
 
-A harness is the program that runs a model in a tool-calling loop, such as Claude Code or Codex. The harness names here are examples, not a fixed list.
+A harness is the program that runs a model in a tool-calling loop. Install `vuer-lab[agentic]` and log in to Claude Code first.
 
 ```python
-trial = agentic.unroll(
-    env,
-    model="claude-sonnet-5-6",
-    harness="claude-code",  # example name
-    tools=tools,
-    start={"mug_offset": 0.0},
-)
-print(trial["verdict"], len(trial["calls"]))
+import asyncio
 
-agentic.evaluate(
-    env,
-    model="claude-sonnet-5-6",
-    harness="claude-code",  # example name
-    tools=tools,
-    starts=starts,
+from vuer_lab import Env, agentic
+
+env = Env.load("fortyfive/coffee-pick@19")
+trial = asyncio.run(
+    agentic.unroll(
+        env,
+        model="claude-sonnet-5-6",
+        harness="claude-code",
+        start={"mug_offset": 0.0},
+        realtime=False,
+    )
 )
+print(trial["verdict"], len(trial["calls"]), trial["agent"]["said"])
 ```
 
-We ran every example on this page with a prototype of this API and Coffee Pick, with `claude-code` as the harness.
+For another harness, pass an async function `(model, instruction, tools)`. Give either `agent`, or `model` and `harness` together. Anything else is an error.
+
+## Tools
+
+Tools come from two places, and both use the same form: a function `setup(ctx)` that returns async functions by name.
+
+- **The environment** brings what its robot can do, in a `tools.py` next to its `env.py`.
+- **The harness** or you add more with `tools=`.
+
+```python
+from vuer_lab.agentic import ToolError
+
+
+def setup(ctx):
+    def hold(seconds):  # a motion gives one action for each step
+        for _ in range(round(seconds / ctx.step_s)):
+            yield ctx.action
+
+    async def Hold(*, seconds: float, wait: bool = False) -> dict:
+        """Keep the last command for some seconds."""
+        if ctx.action is None:
+            raise ToolError("Nothing has moved yet")
+        return await ctx.start(hold(seconds), name="Hold", wait=wait)
+
+    return {"Hold": Hold}
+```
+
+`ctx` has `observation`, `action`, `action_space`, `time_s`, `step_s`, `instruction` and `folder`. It starts a motion with `start`, sends an event with `emit`, and calls a function after each step with `every_step`. A tool sees only what a policy may see.
+
+Every environment with tools also has these five:
+
+| Tool | What it does |
+| --- | --- |
+| `WaitForEvents` | lets the robot go on until something happens |
+| `Subscribe`, `Unsubscribe` | choose events by type or by source |
+| `GetExecution` | says whether a motion runs, succeeded, failed or was cancelled |
+| `CancelExecution` | stops a motion, and the robot holds its last command |
+
+## On other compute
+
+All four functions take `on`, a run config or a YAML file with one. Each start becomes a run of its own, and they go on at the same time.
+
+```python
+from dreamlake.lakeshore import RunConfig
+from vuer_lab import Env, Policy, evaluate
+
+env = Env.load("fortyfive/coffee-pick@19")
+policy = Policy.load("fortyfive/coffee-pick@19")
+starts = [{"mug_offset": 0.0}, {"mug_offset": 0.12}]
+
+large = RunConfig(
+    compute="my-team/my-cluster",  # your own compute
+    resources={"cpu": 4, "memory": "16GiB", "gpu": 1},
+    timeout_s=600,
+)
+for trial in evaluate(env, policy, starts, on=large):
+    print(trial["start"], trial["verdict"])
+```
+
+The run config says which machine. The bundle says which packages, in its `requirements.txt`. This needs `vuer-lab[hosted]`.
+
+## Logs
+
+All four functions take `log`, the run of an open experiment. Without it, nothing is sent.
+
+```python
+from dreamlake import Experiment
+from vuer_lab import Env, Policy, unroll
+
+env = Env.load("fortyfive/coffee-pick@19")
+policy = Policy.load("fortyfive/coffee-pick@19")
+with Experiment("my-team/my-project/first-try").run as run:
+    unroll(env, policy, {"mug_offset": 0.12}, log=run)
+```
+
+- `unroll` logs the curves of the score and the verdict.
+- `agentic.unroll` also logs every tool call with its answer.
+- `evaluate` logs one row for each start. With `dash="my-team/my-project"`, each start gets a run of its own.
+
+`unroll` can also keep the motion: `record="trial-01"` writes a recording to a new folder. This works for MuJoCo scenes whose actions are joint positions.
 
 ## What comes back
 
-- `trial["verdict"]`: `passed` or `failed`. Both ways do the same task, judged by the same rule.
-- `trial["reason"]`: why the trial got that verdict.
-- `trial["calls"]`: the tool calls that the agent made (agentic only).
+| Key | What it is |
+| --- | --- |
+| `verdict` | `passed`, `failed` or `unknown`, by the same rule for policies and agents |
+| `reason` | why it failed |
+| `start`, `length`, `time_s` | the start, the steps and the simulated seconds |
+| `results` | the numbers that the score wrote |
+| `error` | what broke in the policy or the agent, if something did |
+| `calls` | agents only: every tool call with its arguments, its answer and its times |
+| `events` | agents only: everything that was reported |
+| `agent` | agents only: what the agent or the harness returned |
+
+## Limits
+
+- An agent and its tools run in the same process as the score, so run only agents you trust. For a policy you do not trust, use [`dl bundle run`](https://cli.dreamlake.ai/bundles/evaluate).
+- Tools answer with text and numbers, not with images.
+- `harness="claude-code"` needs the command `claude` on the machine that runs the trial.
