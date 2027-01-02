@@ -66,10 +66,10 @@ jobs:
         run: |
           uv venv --python 3.12
           wheel=$(ls dist/vuer_lab-*.whl)
-          uv pip install "$wheel[eval,record,hosted]" mujoco pytest
+          uv pip install "$wheel[agentic,eval,record,hosted]" mujoco pytest
           .venv/bin/python -I -c 'from importlib.util import find_spec; assert not find_spec("torch")'
           cd packages/vuer-lab/tests
-          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,plans,open_env,policy_process,agents}.py \
+          ../../../.venv/bin/python -m pytest -q test_{without_torch,ledger,plans,open_env,policy_process,agents,play,agentic}.py \
             test_{remote_policy,serve_task,task_providers,task_recording,record,hosted,pages}.py
           cd ../../..
           uv pip install "$wheel[train]"

@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import sys
+import tempfile
 from contextlib import contextmanager
 from importlib.util import find_spec
 from pathlib import Path
@@ -317,6 +318,39 @@ def positive(value):
     return number
 
 
+def unroll_a_policy(args):
+    """Record one episode of a policy, and print how it went."""
+    from .bundles import task_name
+    from .loading import Env, Policy
+    from .play import destination, unroll, upload
+
+    if not args.bundle or not args.task:
+        raise ValueError("Supply --bundle and --task together")
+    if not args.target and not args.output:
+        raise ValueError("Supply --output or --target")
+    if args.namespace and not args.target:
+        raise ValueError("--namespace requires --target")
+    if args.target:
+        destination(args.target)  # before anything runs
+    folder = (
+        args.output or Path(tempfile.mkdtemp(prefix="unroll-", dir=".")) / "episode"
+    )
+    env = Env.load(Path(args.bundle), task_name(args.bundle, args.task))
+    if Path(args.policy).is_file():  # whatever its name ends with
+        policy = Policy(args.policy, Path(args.policy).resolve())
+    else:
+        policy = Policy.load(args.policy)
+    start = {"seed": args.seed}
+    trial = unroll(env, policy, start, record=folder, robot=args.robot)
+    if "error" in trial:
+        raise ValueError(trial["error"])
+    if args.target:
+        upload(folder, args.target, args.namespace)
+        trial["target"] = args.target
+    success = {"passed": True, "failed": False}.get(trial["verdict"])
+    print(json.dumps(trial | {"success": success, "directory": str(folder)}))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="vuer-lab", description=__doc__)
     parser.add_argument(
@@ -525,26 +559,7 @@ def main(argv=None):
 
     try:
         if args.command == "unroll":
-            from .unroll import unroll
-
-            if not args.bundle or not args.task:
-                raise ValueError("Supply --bundle and --task together")
-            if not args.target and not args.output:
-                raise ValueError("Supply --output or --target")
-            print(
-                json.dumps(
-                    unroll(
-                        args.bundle,
-                        policy=args.policy,
-                        task=args.task,
-                        robot=args.robot,
-                        seed=args.seed,
-                        target=args.target,
-                        namespace=args.namespace,
-                        directory=args.output,
-                    )
-                )
-            )
+            unroll_a_policy(args)
             return
         if args.command == "verify-policy":
             from .compatibility import check_contract

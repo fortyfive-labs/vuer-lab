@@ -146,7 +146,7 @@ class Hosted(Tasks):
         self.policy = self.work / "lift.py"
         self.policy.write_text(LIFT)
         self.lake = Folders(self.work / "lake")
-        changes = {"SIMULATOR": {}, "SIZE": 2, "SETTLE": 0, "make_source": Mock()}
+        changes = {"UNLISTED": {}, "SIZE": 2, "SETTLE": 0, "make_source": Mock()}
         for where, name, value in (
             *((hosted, *change) for change in changes.items()),
             (hosted, "send", self.lake.send),
@@ -508,11 +508,21 @@ class Hosted(Tasks):
         self.assertEqual(sent("arm cup"), ("", "arm cup"))
         self.assertEqual(sent(), ("", ""))
         for name in ("one", "two"):
-            hosted._pack(self.root, self.work / name)
+            hosted.pack(self.root, self.work / name)
         self.assertEqual(*((self.work / n).read_bytes() for n in ("one", "two")))
 
     def test_the_plan_names_the_packages_of_the_container(self):
-        with patch.object(hosted, "SIMULATOR", {"mujoco": "1.2.3"}):
+        with patch.object(hosted, "UNLISTED", {"mujoco": "1.2.3"}):
             packages = self.start()["plan"]["packages"]
         ours = installed(("vuer-lab", "vuer-env"))
         self.assertEqual(packages, ours | {"mujoco": "1.2.3"})
+        file = self.root / "requirements.txt"
+        file.write_text("vuer_lab==0.2.5\nnumpy==2.4.6\npillow>=12\n")
+        with patch.object(hosted, "UNLISTED", {"mujoco": "1.2.3"}):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                packages = hosted._packages(self.root)
+            self.assertEqual(packages, {"mujoco": "1.2.3", "numpy": "2.4.6"})
+            self.assertIn("pillow>=12 is no NAME==VERSION", said.getvalue())
+            file.write_text("mujoco-core==4.2.0\n")
+            self.assertEqual(hosted._packages(self.root), {"mujoco-core": "4.2.0"})

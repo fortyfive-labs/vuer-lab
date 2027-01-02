@@ -13,6 +13,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import re
 import secrets
 import sys
 import tarfile
@@ -32,11 +33,12 @@ from .bundles import _read_bundle, task_folder
 from .cli import _input, seed_list
 from .config import draw_seeds
 from .hosted_shard import RESULT, SCENE, scene_files, score
+from .loading import OURS, requirements
 from .pages import between, percent
 from .plans import NAME, make_plan, merge_shards
 from .playback import FOLDER, MODEL
 from .runs import LEDGER, file_times, link, make_source, send
-from .tested import installed
+from .tested import SKIPPED, installed
 
 PAGES, FILES = "evaluations", "evaluation-files"  # the two Sources
 RECORDS, STOPPED = "plans", "cancelled"  # folders of FILES, by name of the evaluation
@@ -47,8 +49,9 @@ SHARDS, SIZE = 20, 5  # at most so many shards, and at least so many starts in e
 MOST = 1000  # starts of one evaluation
 TRIES, ATTEMPTS = 3, 100  # of a shard: while somebody waits for it, and in all
 SAVED_S = 600  # a run has to save its files in this time
-# What the container must have. A task is written for one MuJoCo, and a plan names it.
-SIMULATOR = {"mujoco": "4.2.0"}
+# For a bundle that does not say which MuJoCo it needs.
+UNLISTED = {"mujoco": "4.2.0"}
+LEFT_OUT = SKIPPED - {".dreamlake"}
 RESOURCES, TIMEOUT_S = {"cpu": 4, "memory": "8GiB"}, 3600
 SETS = ("compute", "resources", "timeout_s", "priority")  # in a run config
 
@@ -293,7 +296,7 @@ def start(
         starts="given" if seeds else "drawn",
         size=max(SIZE, ceil(count / SHARDS)),
         attempts=ATTEMPTS,
-        packages=installed(("vuer-lab", "vuer-env")) | SIMULATOR,
+        packages=installed(OURS) | _packages(bundle),
     )
     if name and (found := lake.find(name)):
         return _same(lake, found, plan, config)
@@ -310,7 +313,7 @@ def start(
         "folder": f"{plan['task']}/{plan['name']}",
     }
     digest = plan["bundle"]["files"]
-    lake.keep(digest, "bundle.tar.gz", lambda to: _pack(Path(bundle), to))
+    lake.keep(digest, "bundle.tar.gz", lambda to: pack(Path(bundle), to))
     files = [(plan["inputs"][key], file) for key, file in inputs.items()]
     if isinstance(policy, Path):
         files.append((plan["policy"]["digest"], policy))
@@ -322,6 +325,20 @@ def start(
             merge_shards(plan, [], out)
             lake.show(record["folder"], Path(out))
     return record
+
+
+def _packages(bundle) -> dict[str, str]:
+    """What the container must have beside Vuer Lab: the versions that the bundle pins."""
+    pins = {}
+    for line, need in requirements(bundle).items():
+        exact = re.fullmatch(r"==([^*,]+)", str(need.specifier)) if need else None
+        if exact and not (need.extras or need.marker):
+            pins[need.name] = exact[1]
+        else:
+            said = f"requirements.txt: {line} is no NAME==VERSION, so it is left out"
+            print(said, file=sys.stderr)
+    own = any(name.lower().startswith("mujoco") for name in pins)
+    return pins if own else UNLISTED | pins
 
 
 def _same(lake, found, plan, config):
@@ -610,14 +627,17 @@ def _differ(plan, made):
     return found
 
 
-def _pack(folder, to):
-    """The same bytes for the same files, whenever this runs."""
+def pack(folder, to):
+    """The same bytes for the same files, whenever this runs. Leaves out what is no part of
+    a bundle, such as what Python has compiled."""
     with (
         open(to, "wb") as file,
         gzip.GzipFile("", "wb", 6, file, mtime=0) as packed,
         tarfile.open(fileobj=packed, mode="w") as archive,
     ):
         for path in sorted(folder.rglob("*")):
+            if not LEFT_OUT.isdisjoint(path.relative_to(folder).parts):
+                continue
             about = archive.gettarinfo(path, path.relative_to(folder).as_posix())
             about.mtime = about.uid = about.gid = 0
             about.uname = about.gname = ""

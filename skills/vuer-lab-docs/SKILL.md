@@ -35,7 +35,7 @@ file that matches the question; each is a self-contained markdown page.
 **Agentic API**
 
 - `reference/agentic-api.md` — Start here: Connect high-level agent decisions to skills running in a simulator or on a robot.
-- `reference/agentic-api-unroll.md` — unroll and agentic.unroll: Run one trial or many starts, with a policy or with an agent. Proposed API, not released.
+- `reference/agentic-api-unroll.md` — unroll and agentic.unroll: Run one trial or many starts, with a policy or with an agent, here or on other compute.
 - `reference/agentic-api-design.md` — Tool and event contracts: vuerenv defines the environment interface and spaces for observations and
 - `reference/agentic-api-implementation-status.md` — Tool runtime status: Check prototype support for handler dispatch, events, and backend integration.
 - `reference/agentic-api-master-plan.md` — Agentic Robotics Master Plan: Astra composes tools and learned skills to solve robotics tasks.

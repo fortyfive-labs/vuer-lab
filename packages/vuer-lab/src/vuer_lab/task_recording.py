@@ -1,14 +1,8 @@
 """Capture a MuJoCo JointSpace rollout while the bundle owns scoring and reset."""
 
-from pathlib import Path
-
 import numpy as np
 
-from .bundles import open_task, task_env, task_name
-from .episodes import run_seed
-from .policy_process import PolicyProcess
 from .record import Recorder
-from .runs import _describe
 from .signals import recording_signals
 
 
@@ -18,6 +12,8 @@ class Measured:
     def __init__(self, env, robot):
         import mujoco as mj
         from vuer_env.spaces import JointSpace
+
+        self.version = mj.__version__
 
         space = env.action_space
         self.unwrapped = getattr(env, "unwrapped", env)
@@ -50,7 +46,9 @@ class Measured:
             ):
                 self.joints.append(name)
                 self.units[name] = (
-                    "rad" if mj.mjtJoint(int(joint.type[0])) == mj.mjtJoint.mjJNT_HINGE else "m"
+                    "rad"
+                    if mj.mjtJoint(int(joint.type[0])) == mj.mjtJoint.mjJNT_HINGE
+                    else "m"
                 )
             else:
                 raise ValueError("Expected named scalar robot joints and free objects")
@@ -75,7 +73,7 @@ class Measured:
                 "components": ["x", "y", "z", "qx", "qy", "qz", "qw"],
                 "units": ["m"] * 3 + ["1"] * 4,
             }
-        self.writer = Recorder()
+        self.writer, self.last = Recorder(), None
 
     def __getattr__(self, key):
         return getattr(self.env, key)
@@ -103,33 +101,6 @@ class Measured:
             joint_order={self.robot: self.joints},
             quaternion="xyzw",
             capture="state",
+            mujoco=self.version,
         )
         return demo
-
-
-def run_task(root, task, policy, seed, index, robot):
-    import mujoco
-    from importlib.metadata import version
-
-    with open_task(root, task) as env:
-        measured = Measured(env, robot)
-        policy = PolicyProcess(Path(policy))
-        report = run_seed(
-            measured, policy, seed, measured.unwrapped.cfg.scene.episode_steps
-        )
-        if report.get("error"):
-            raise ValueError(report["error"])
-        demo = measured.finish()
-        name = task_name(root, measured.unwrapped.task_id)
-        demo.metadata.update(_describe(env, policy))
-        demo.metadata.update(
-            task=name,
-            env=task_env(root, name),
-            seed=seed,
-            bundle=index["rootHash"],
-            mujoco=mujoco.__version__,
-            vuer_lab=version("vuer-lab"),
-        )
-        return demo, {
-            k: report[k] for k in ("length", "success", "terminated", "truncated")
-        }
